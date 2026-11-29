@@ -1,0 +1,34 @@
+[workspace]
+members = ["crates/meow-core", "crates/meow-desktop"]
+default-members = ["crates/meow-desktop"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+gpui-kit = "=0.11.0"
+percent-encoding = "2.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smol = "2"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = { version = "2.12", features = ["json"] }
+
+[profile.dev]
+# GPUI's renderer and text stack are usable without optimization, but these
+# dependencies dominate frame time in debug builds of the viewer.
+[profile.dev.package]
+resvg = { opt-level = 3 }
+rustybuzz = { opt-level = 3 }
+taffy = { opt-level = 3 }
+
+[profile.release]
+strip = "symbols"
