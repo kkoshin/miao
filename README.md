@@ -85,6 +85,10 @@ meow-desktop/
     ├── meow-core/              # 无 GPUI 依赖：API、模型、额度解析、纯状态机
     │   ├── src/{api,error,model,quota,state}.rs
     │   └── tests/api.rs        # tiny_http 模拟 meow API
+    ├── meow-service/           # 无 GPUI 依赖：托管内核的配置生成与服务管理
+    │   ├── src/config.rs       # build-config.rb 的 Rust 移植
+    │   ├── src/bin/meowctl.rs  # build-config / validate（后续加 install/update）
+    │   └── tests/fixtures/     # 脱敏订阅与 Ruby 参考输出
     └── meow-desktop/           # lib + bin：UI、主题、任务、CLI
         ├── src/main.rs         # 引导、CLI、--check
         ├── src/app.rs          # MeowApp Entity、顺序轮询、切换/测速任务
@@ -92,6 +96,8 @@ meow-desktop/
         ├── src/format.rs
         └── src/ui/             # TitleBar、Sidebar、Header、List、StatusBar
 ```
+
+`meow-service` 目前处于 P0：只包含配置生成和 `meowctl build-config/validate`，尚未接入桌面 UI 或 LaunchDaemon。
 
 ### 数据流
 
@@ -128,9 +134,19 @@ GPUI render → ui/* → gpui-kit 组件
 
 ```bash
 cargo test -p meow-core              # 额度解析、状态机、mock HTTP 集成测试
+cargo test -p meow-service           # 配置生成 golden / Ruby 参考对照
 cargo test -p meow-desktop --lib     # 区域标签、主题解析
 cargo check
 cargo clippy --workspace --all-targets -- -D warnings
+```
+
+配置生成可以先离线检查：
+
+```bash
+cargo run -p meow-service --bin meowctl -- \
+  build-config <subscription.yaml> /tmp/config.yaml
+cargo run -p meow-service --bin meowctl -- \
+  validate --core ../meow-headless/meow --run-dir ../meow-headless --config /tmp/config.yaml
 ```
 
 ### 离屏截图

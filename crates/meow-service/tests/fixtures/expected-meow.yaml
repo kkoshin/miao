@@ -1,0 +1,203 @@
+---
+mixed-port: 7890
+allow-lan: false
+bind-address: "*"
+mode: rule
+log-level: warning
+ipv6: true
+external-controller: 127.0.0.1:9090
+secret: ''
+unified-delay: true
+profile:
+  store-selected: true
+  store-fake-ip: true
+custom-key:
+  nested: keep-me
+tun:
+  enable: true
+  stack: lwip
+  auto-route: true
+  dns-hijack:
+  - any:53
+  mtu: 1500
+  inet6-address: fdfe:dcba:9876::1/126
+dns:
+  enable: true
+  default-nameserver:
+  - 223.5.5.5
+  - 119.29.29.29
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-range6: 2001:2::0/64
+  use-hosts: true
+  nameserver:
+  - 223.5.5.5
+  - 119.29.29.29
+  - https://223.5.5.5/dns-query
+  - https://120.53.53.53/dns-query
+  - https://dns.alidns.com/dns-query
+  - https://doh.pub/dns-query
+  proxy-server-nameserver:
+  - 223.5.5.5
+  - 119.29.29.29
+  - https://223.5.5.5/dns-query
+  - https://120.53.53.53/dns-query
+  - https://dns.alidns.com/dns-query
+  - https://doh.pub/dns-query
+  listen: 127.0.0.1:1053
+proxies:
+- name: "\U0001F1ED\U0001F1F0|香港-IEPL 01"
+  type: ss
+  server: 192.0.2.1
+  port: 443
+  cipher: aes-128-gcm
+  password: fake-password-01
+- name: "\U0001F1ED\U0001F1F0|香港-IEPL 02"
+  type: ss
+  server: 192.0.2.2
+  port: 443
+  cipher: aes-128-gcm
+  password: fake-password-02
+- name: HK-Hong Kong 03
+  type: ss
+  server: 192.0.2.3
+  port: 443
+  cipher: aes-128-gcm
+  password: fake-password-03
+- name: "\U0001F1F9\U0001F1FC|台湾-IEPL 01"
+  type: ss
+  server: 192.0.2.11
+  port: 443
+  cipher: aes-128-gcm
+  password: fake-password-11
+- name: "\U0001F1F9\U0001F1FC|台湾-IEPL 02"
+  type: ss
+  server: 192.0.2.12
+  port: 443
+  cipher: aes-128-gcm
+  password: fake-password-12
+- name: "\U0001F1F9\U0001F1FC|台湾-中转 03"
+  type: ss
+  server: 192.0.2.13
+  port: 443
+  cipher: aes-128-gcm
+  password: fake-password-13
+- name: "\U0001F1EF\U0001F1F5|日本-IEPL 01"
+  type: ss
+  server: 192.0.2.21
+  port: 443
+  cipher: aes-128-gcm
+  password: fake-password-21
+- name: "\U0001F1F8\U0001F1EC|新加坡-IEPL 01"
+  type: ss
+  server: 192.0.2.31
+  port: 443
+  cipher: aes-128-gcm
+  password: fake-password-31
+- name: SG-Singapore 02
+  type: ss
+  server: 192.0.2.32
+  port: 443
+  cipher: aes-128-gcm
+  password: fake-password-32
+- name: "\U0001F1FA\U0001F1F8|美国-洛杉矶 01"
+  type: ss
+  server: 192.0.2.41
+  port: 443
+  cipher: aes-128-gcm
+  password: fake-password-41
+- name: "\U0001F1FA\U0001F1F8|美国-圣何塞 02"
+  type: ss
+  server: 192.0.2.42
+  port: 443
+  cipher: aes-128-gcm
+  password: fake-password-42
+- name: "\U0001F1F0\U0001F1F7|韩国-首尔 01"
+  type: ss
+  server: 192.0.2.51
+  port: 443
+  cipher: aes-128-gcm
+  password: fake-password-51
+- name: 剩余流量：4.5 GB
+  type: ss
+  server: 192.0.2.254
+  port: 1
+  cipher: aes-128-gcm
+  password: fake-info-node
+- name: 套餐到期：2026-12-31
+  type: ss
+  server: 192.0.2.254
+  port: 1
+  cipher: aes-128-gcm
+  password: fake-info-node
+proxy-groups:
+- name: 香港-自动
+  type: url-test
+  proxies:
+  - "\U0001F1ED\U0001F1F0|香港-IEPL 01"
+  - "\U0001F1ED\U0001F1F0|香港-IEPL 02"
+  - HK-Hong Kong 03
+  url: https://www.gstatic.com/generate_204
+  interval: 300
+  tolerance: 50
+  lazy: true
+- name: 台湾-自动
+  type: url-test
+  proxies:
+  - "\U0001F1F9\U0001F1FC|台湾-IEPL 01"
+  - "\U0001F1F9\U0001F1FC|台湾-IEPL 02"
+  - "\U0001F1F9\U0001F1FC|台湾-中转 03"
+  url: https://www.gstatic.com/generate_204
+  interval: 300
+  tolerance: 50
+  lazy: true
+- name: 新加坡-自动
+  type: url-test
+  proxies:
+  - "\U0001F1F8\U0001F1EC|新加坡-IEPL 01"
+  - SG-Singapore 02
+  url: https://www.gstatic.com/generate_204
+  interval: 300
+  tolerance: 50
+  lazy: true
+- name: 美国-自动
+  type: url-test
+  proxies:
+  - "\U0001F1FA\U0001F1F8|美国-洛杉矶 01"
+  - "\U0001F1FA\U0001F1F8|美国-圣何塞 02"
+  url: https://www.gstatic.com/generate_204
+  interval: 300
+  tolerance: 50
+  lazy: true
+- name: 节点选择
+  type: select
+  proxies:
+  - 香港-自动
+  - 台湾-自动
+  - 新加坡-自动
+  - 美国-自动
+  - "\U0001F1ED\U0001F1F0|香港-IEPL 01"
+  - "\U0001F1F9\U0001F1FC|台湾-IEPL 01"
+  - "\U0001F1EF\U0001F1F5|日本-IEPL 01"
+  - "\U0001F1F8\U0001F1EC|新加坡-IEPL 01"
+  - "\U0001F1FA\U0001F1F8|美国-洛杉矶 01"
+  - "\U0001F1F0\U0001F1F7|韩国-首尔 01"
+- name: 自动选择
+  type: url-test
+  url: https://www.gstatic.com/generate_204
+  interval: 600
+  tolerance: 50
+  proxies:
+  - "\U0001F1ED\U0001F1F0|香港-IEPL 01"
+  - "\U0001F1F9\U0001F1FC|台湾-IEPL 01"
+  lazy: true
+- name: 国际媒体
+  type: select
+  proxies:
+  - 自动选择
+rules:
+- DOMAIN-SUFFIX,example.test,DIRECT
+- DOMAIN-SUFFIX,example.com,DIRECT
+- GEOIP,CN,DIRECT
+- MATCH,自动选择
+max-connections: 4096

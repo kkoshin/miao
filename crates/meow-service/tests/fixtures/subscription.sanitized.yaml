@@ -1,0 +1,153 @@
+# Sanitized Clash-format subscription fixture for config builder tests.
+# All node names, servers, credentials and rules are fake.
+
+mixed-port: 8888
+port: 7890
+socks-port: 7891
+redir-port: 7892
+tproxy-port: 7893
+allow-lan: true
+bind-address: 0.0.0.0
+mode: global
+log-level: info
+ipv6: false
+external-controller: 0.0.0.0:9999
+external-controller-unix: /tmp/old-meow.sock
+external-controller-cors:
+  allow-origins:
+    - "*"
+secret: old-secret
+unified-delay: false
+profile:
+  store-selected: false
+  store-fake-ip: true
+custom-key:
+  nested: keep-me
+
+tun:
+  enable: false
+  stack: system
+
+dns:
+  enable: false
+  ipv6: false
+  nameserver:
+    - 8.8.8.8
+
+proxies:
+  - name: "🇭🇰|香港-IEPL 01"
+    type: ss
+    server: 192.0.2.1
+    port: 443
+    cipher: aes-128-gcm
+    password: fake-password-01
+  - name: "🇭🇰|香港-IEPL 02"
+    type: ss
+    server: 192.0.2.2
+    port: 443
+    cipher: aes-128-gcm
+    password: fake-password-02
+  - name: "HK-Hong Kong 03"
+    type: ss
+    server: 192.0.2.3
+    port: 443
+    cipher: aes-128-gcm
+    password: fake-password-03
+  - name: "🇹🇼|台湾-IEPL 01"
+    type: ss
+    server: 192.0.2.11
+    port: 443
+    cipher: aes-128-gcm
+    password: fake-password-11
+  - name: "🇹🇼|台湾-IEPL 02"
+    type: ss
+    server: 192.0.2.12
+    port: 443
+    cipher: aes-128-gcm
+    password: fake-password-12
+  - name: "🇹🇼|台湾-中转 03"
+    type: ss
+    server: 192.0.2.13
+    port: 443
+    cipher: aes-128-gcm
+    password: fake-password-13
+  - name: "🇯🇵|日本-IEPL 01"
+    type: ss
+    server: 192.0.2.21
+    port: 443
+    cipher: aes-128-gcm
+    password: fake-password-21
+  - name: "🇸🇬|新加坡-IEPL 01"
+    type: ss
+    server: 192.0.2.31
+    port: 443
+    cipher: aes-128-gcm
+    password: fake-password-31
+  - name: "SG-Singapore 02"
+    type: ss
+    server: 192.0.2.32
+    port: 443
+    cipher: aes-128-gcm
+    password: fake-password-32
+  - name: "🇺🇸|美国-洛杉矶 01"
+    type: ss
+    server: 192.0.2.41
+    port: 443
+    cipher: aes-128-gcm
+    password: fake-password-41
+  - name: "🇺🇸|美国-圣何塞 02"
+    type: ss
+    server: 192.0.2.42
+    port: 443
+    cipher: aes-128-gcm
+    password: fake-password-42
+  - name: "🇰🇷|韩国-首尔 01"
+    type: ss
+    server: 192.0.2.51
+    port: 443
+    cipher: aes-128-gcm
+    password: fake-password-51
+  - name: "剩余流量：4.5 GB"
+    type: ss
+    server: 192.0.2.254
+    port: 1
+    cipher: aes-128-gcm
+    password: fake-info-node
+  - name: "套餐到期：2026-12-31"
+    type: ss
+    server: 192.0.2.254
+    port: 1
+    cipher: aes-128-gcm
+    password: fake-info-node
+
+proxy-groups:
+  - name: "节点选择"
+    type: select
+    proxies:
+      - "🇭🇰|香港-IEPL 01"
+      - "🇹🇼|台湾-IEPL 01"
+      - "🇯🇵|日本-IEPL 01"
+      - "🇸🇬|新加坡-IEPL 01"
+      - "🇺🇸|美国-洛杉矶 01"
+      - "🇰🇷|韩国-首尔 01"
+  - name: "自动选择"
+    type: url-test
+    url: http://old.example.test/generate_204
+    interval: 7200
+    tolerance: 0
+    proxies:
+      - "🇭🇰|香港-IEPL 01"
+      - "🇹🇼|台湾-IEPL 01"
+      - "剩余流量：4.5 GB"
+      - "套餐到期：2026-12-31"
+  - name: "国际媒体"
+    type: select
+    proxies:
+      - "自动选择"
+
+rules:
+  - "DOMAIN-SUFFIX,example.com,DIRECT"
+  - "DOMAIN-SUFFIX,example.test,DIRECT"
+  - "DOMAIN-SUFFIX,example.test,DIRECT"
+  - "GEOIP,CN,DIRECT"
+  - "MATCH,自动选择"
