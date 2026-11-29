@@ -312,11 +312,9 @@ impl MeowApp {
                     .text_color(theme.muted_foreground.opacity(0.55))
                     .child(match self.model.version() {
                         Some(version) => {
-                            format!("meow {version} · 每 {POLL_INTERVAL_SECS} 秒刷新")
+                            format!("{} · meow {version}", self.mode_label())
                         }
-                        None => {
-                            format!("meow-headless · 每 {POLL_INTERVAL_SECS} 秒刷新")
-                        }
+                        None => format!("{} · 每 {POLL_INTERVAL_SECS} 秒刷新", self.mode_label()),
                     }),
             )
     }

@@ -2,7 +2,7 @@
 
 `meow desktop` 是 [meow-headless](../meow-headless) 的桌面查看器：用 Rust + [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) 写成，界面组件复用 [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit)，配色和排版尽量贴近 Zed 的 One Dark。
 
-它只通过 meow-headless 的本地 REST API 通信，**不会修改 meow-headless 的代码、配置或订阅文件**。
+默认通过 meow-headless 的本地 REST API 通信，不修改旧 meow-headless 的文件。P1 增加了可选的内置内核：只有用户显式安装或接管时，才会安装自己的 root LaunchDaemon；接管会停用旧的 `local.meow.headless` 和订阅任务，但保留其文件。
 
 ![meow desktop 截图](docs/screenshot.png)
 
@@ -20,6 +20,7 @@
 - 展示本次运行的下行/上行实时速率与会话总量（来自 `/connections`）。
 - 连接中断时保留上次快照并显示离线横幅，自动重连。
 - 内置 Zed 风格的暗色主题；支持用 `MEOW_API_URL` / `--api-url` 连接其他端口。
+- 可选内置内核（P1）：内置 meow 0.30、订阅更新与 TUN，不再依赖外部 meow-headless。
 
 自动组（URLTest/Fallback/LoadBalance）由 meow 内核负责选路，界面按只读处理：查看它们的当前节点和延迟，但不会在组内手动固定节点。这样可以避免“组测速清除 URLTest 手动固定”的副作用，也不会在不知情的情况下改变自动选路。
 
@@ -41,9 +42,14 @@ cargo run -- --check
 ```
 
 ```text
+连接     外部服务
+服务     外部服务 http://127.0.0.1:9090 · v0.30.0
 API      http://127.0.0.1:9090
+运行目录 /Library/Application Support/meow-desktop
+TUN      已启用
+订阅     尚无更新记录
 版本     v0.30.0
-模式     rule
+内核模式 rule
 代理组   13
 节点     107（已过滤订阅信息节点）
 剩余流量 4.5 GB
@@ -70,6 +76,28 @@ API      http://127.0.0.1:9090
 open dist/meow-desktop.app
 ```
 
+### 托管内核（P1）
+
+默认行为不变：如果 9090 已有 meow API（例如正在运行的 meow-headless），App 直接使用它。要试内置内核：
+
+```bash
+make dev-core      # 从 ../meow-headless 复制 meow/Country.mmdb，并构建 meowctl 到 target/dev-core
+cargo run          # BundlePaths 自动发现 target/dev-core
+```
+
+- 没有可用服务时，内容区显示 onboarding：填订阅地址安装内置内核，或连接已有服务。
+- 标题栏齿轮打开“内核服务”面板：安装/启动/卸载内置内核、切换外部 API、查看状态。
+- 内置内核使用 root LaunchDaemon `local.meow.desktop`，首次安装需要管理员授权。检测到旧 `local.meow.headless` 时可选“接管”，会先停用旧 headless 和它的订阅任务（保留文件）。
+- 订阅由 `local.meow.desktop.subscription` 每 24 小时调用 `meowctl update`：下载、生成、`meow -t` 校验、热加载，再写回 root 配置。
+- 诊断：
+
+```bash
+target/dev-core/meowctl status
+target/dev-core/meowctl status --json
+```
+
+P1 还没做完整的设置 UI。自定义 DIRECT 规则可写入 `~/Library/Application Support/meow-desktop/settings.json` 的 `custom_direct_rules`；订阅地址在首次安装时填写，修改订阅地址或端口要等 P2。macOS 打包脚本会把 `meow`、`Country.mmdb`、`meowctl` 放进 `Contents/Resources/core/`。
+
 ## 项目结构
 
 ```text
@@ -81,13 +109,15 @@ meow-desktop/
 ├── docs/screenshot.png         # 离屏渲染生成的截图
 ├── packaging/Info.plist
 ├── scripts/package-macos.sh
+├── scripts/fetch-core.sh       # 开发环境 staging：target/dev-core
 └── crates/
     ├── meow-core/              # 无 GPUI 依赖：API、模型、额度解析、纯状态机
     │   ├── src/{api,error,model,quota,state}.rs
     │   └── tests/api.rs        # tiny_http 模拟 meow API
-    ├── meow-service/           # 无 GPUI 依赖：托管内核的配置生成与服务管理
+    ├── meow-service/           # 无 GPUI 依赖：配置生成、服务检测、安装与订阅
     │   ├── src/config.rs       # build-config.rb 的 Rust 移植
-    │   ├── src/bin/meowctl.rs  # build-config / validate（后续加 install/update）
+    │   ├── src/{installer,service,subscription,paths,settings,authorize,launcher}.rs
+    │   ├── src/bin/meowctl.rs  # install/run/update/status/build-config/validate
     │   └── tests/fixtures/     # 脱敏订阅与 Ruby 参考输出
     └── meow-desktop/           # lib + bin：UI、主题、任务、CLI
         ├── src/main.rs         # 引导、CLI、--check
@@ -102,7 +132,7 @@ meow-desktop/
 ### 数据流
 
 ```text
-meow-headless (127.0.0.1:9090)
+meow core (内置 LaunchDaemon 或外部 meow-headless, 127.0.0.1:9090)
       │ GET /proxies /version /configs /connections
       ▼
 meow-core::MeowClient          ← 同步 ureq，只在 GPUI 后台线程调用
@@ -161,6 +191,9 @@ cargo run -p meow-desktop --features snapshot --example snapshot \
 ## 已知限制
 
 - 只在 macOS 13.7 x86_64 + Xcode 15.2 + Rust 1.100.1 上实际构建、链接、渲染验证；gpui-kit 上游文档的基线更高，因此版本被精确固定（`gpui-kit = "=0.11.0"`，其依赖 `gpui-pre = 0.3.14`）。升级前请先跑一遍离屏截图和 `--check`。
+- P1 的托管内核默认使用 9090/7890，和现有 meow-headless 互斥。安装前会检查端口；选择“接管”会停用 `local.meow.headless` 和 `local.meow.subscription`，但不会删除旧文件。
+- P1 还没有完整的订阅/规则设置 UI；自定义 DIRECT 规则写入 `settings.json` 的 `custom_direct_rules`，订阅地址在服务面板里管理。
+- `meowctl` 和服务目前是 ad-hoc 签名；公开分发前需要 Developer ID、公证，以及 Apple Silicon 的 arm64 core。
 - 额度来自订阅信息节点，可能最多滞后一个订阅更新周期（本机为每天一次）；没有 total/已用字段时不会伪造进度条。无法解析的额度文本（例如“不限”）会原样显示。
 - 当前 meow-headless 使用内联节点。若未来配置 `proxy-providers`，provider 成员会以无延迟的占位行保留并可切换；provider 的 `subscriptionInfo` 额度暂未接入，额度仍以订阅信息节点为准。
 - 自动组不提供手动固定/恢复自动按钮；这是有意的只读边界。

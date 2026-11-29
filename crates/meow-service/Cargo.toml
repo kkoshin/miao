@@ -13,8 +13,10 @@ path = "src/bin/meowctl.rs"
 
 [dependencies]
 anyhow.workspace = true
+meow-core = { path = "../meow-core" }
 regex.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+ureq.workspace = true

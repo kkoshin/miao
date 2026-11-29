@@ -1,9 +1,12 @@
 SHELL := /bin/bash
 
-.PHONY: run check test fmt clippy snapshot bundle
+.PHONY: run check test fmt clippy snapshot bundle dev-core
 
 run:
 	cargo run
+
+dev-core:
+	./scripts/fetch-core.sh
 
 check:
 	cargo check --workspace --all-targets

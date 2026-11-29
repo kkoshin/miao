@@ -8,6 +8,8 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -176,6 +178,36 @@ impl MeowClient {
             download: response.download_total,
             upload: response.upload_total,
         })
+    }
+
+    /// Fetch only `/version`; useful for service readiness probes.
+    pub fn probe_version(&self) -> Result<VersionInfo, ApiError> {
+        self.get_json(&self.api_agent, "/version")
+    }
+
+    /// Hot-reload a complete config through the external controller.
+    pub fn reload_config(&self, config: &[u8]) -> Result<(), ApiError> {
+        let url = self.url("/configs?force=true");
+        let payload = serde_json::json!({ "payload": BASE64.encode(config) });
+        let response = self
+            .api_agent
+            .put(&url)
+            .set("Accept", "application/json")
+            .set("Content-Type", "application/json")
+            .set("User-Agent", USER_AGENT)
+            .set_optional_authorization(self.secret.as_deref())
+            .send_json(payload)
+            .map_err(|error| self.map_error(&url, error))?;
+
+        let status = response.status();
+        if !(200..300).contains(&status) {
+            return Err(ApiError::Status {
+                url,
+                status,
+                body: response.into_string().unwrap_or_default(),
+            });
+        }
+        Ok(())
     }
 
     fn get_json<T: DeserializeOwned>(

@@ -1,6 +1,7 @@
 //! Custom title bar: connection state and the global refresh action.
 
-use gpui_kit::component::{ActiveTheme as _, TitleBar, h_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, TitleBar, h_flex};
 use gpui_kit::*;
 
 use crate::app::MeowApp;
@@ -43,7 +44,18 @@ impl MeowApp {
                                     .child(self.connection_label()),
                             ),
                     )
-                    .child(self.refresh_button(cx)),
+                    .child(self.refresh_button(cx))
+                    .child(
+                        Button::new("service")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Settings)
+                            .tooltip("内核服务")
+                            .accessibility_label("内核服务")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.toggle_setup(cx);
+                            })),
+                    ),
             )
     }
 }

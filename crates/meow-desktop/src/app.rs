@@ -16,6 +16,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use meow_core::{MeowClient, Model, Snapshot};
+use meow_service::{
+    AppSettings, ConnectionMode, InstallRequest, ServiceController, ServiceState, run_as_admin,
+    write_install_request,
+};
 
 use crate::ui::node_list::{NodeListDelegate, split_pending};
 
@@ -25,9 +29,29 @@ const POLL_INTERVAL: Duration = Duration::from_secs(POLL_INTERVAL_SECS);
 struct SwitchBusy;
 struct TestBusy;
 
+pub struct AppBootstrap {
+    pub client: Arc<MeowClient>,
+    pub settings: AppSettings,
+    pub service: ServiceController,
+    pub mode: ConnectionMode,
+    pub external_url: String,
+    pub external_secret: Option<String>,
+}
+
 pub struct MeowApp {
     pub(crate) client: Arc<MeowClient>,
     pub(crate) model: Model,
+    pub(crate) settings: AppSettings,
+    pub(crate) service: ServiceController,
+    pub(crate) service_state: ServiceState,
+    pub(crate) mode: ConnectionMode,
+    pub(crate) external_url: String,
+    pub(crate) external_secret: Option<String>,
+    pub(crate) show_setup: bool,
+    pub(crate) subscription_input: Entity<InputState>,
+    pub(crate) api_input: Entity<InputState>,
+    pub(crate) setup_busy: bool,
+    pub(crate) setup_error: Option<String>,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) node_list: Entity<ListState<NodeListDelegate>>,
     pub(crate) fetching: bool,
@@ -35,15 +59,40 @@ pub struct MeowApp {
     refresh_tx: smol::channel::Sender<()>,
     switch_task: Option<Task<()>>,
     test_task: Option<Task<()>>,
+    install_task: Option<Task<()>>,
+    status_task: Task<()>,
     last_switch: Option<(String, String, Instant)>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl MeowApp {
+    /// Convenience constructor for the offscreen example and UI tests.
     pub fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
         client: Arc<MeowClient>,
+        initial_snapshot: Option<Snapshot>,
+    ) -> Self {
+        let external_url = client.base_url().to_string();
+        Self::with_bootstrap(
+            window,
+            cx,
+            AppBootstrap {
+                client,
+                settings: AppSettings::default(),
+                service: ServiceController::external_only(),
+                mode: ConnectionMode::External,
+                external_url,
+                external_secret: None,
+            },
+            initial_snapshot,
+        )
+    }
+
+    pub fn with_bootstrap(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        bootstrap: AppBootstrap,
         initial_snapshot: Option<Snapshot>,
     ) -> Self {
         let search_input =
@@ -55,6 +104,14 @@ impl MeowApp {
         });
         // Expose the virtualized node list to keyboard navigation.
         node_list.read(cx).focus_handle(cx).tab_stop(true);
+
+        let subscription_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://… 订阅地址"));
+        let api_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("http://127.0.0.1:9090"));
+        api_input.update(cx, |state, cx| {
+            state.set_value(&bootstrap.external_url, window, cx);
+        });
 
         let _subscriptions = vec![
             cx.subscribe_in(&search_input, window, {
@@ -78,11 +135,22 @@ impl MeowApp {
             }),
         ];
 
-        let (refresh_tx, refresh_rx) = smol::channel::bounded::<()>(1);
+        let (refresh_tx, _refresh_rx) = smol::channel::bounded::<()>(1);
 
         let mut app = Self {
-            client,
+            client: bootstrap.client,
             model: Model::default(),
+            settings: bootstrap.settings,
+            service: bootstrap.service,
+            service_state: ServiceState::Checking,
+            mode: bootstrap.mode,
+            external_url: bootstrap.external_url,
+            external_secret: bootstrap.external_secret,
+            show_setup: false,
+            subscription_input,
+            api_input,
+            setup_busy: false,
+            setup_error: None,
             search_input,
             node_list,
             fetching: initial_snapshot.is_none(),
@@ -90,6 +158,8 @@ impl MeowApp {
             refresh_tx,
             switch_task: None,
             test_task: None,
+            install_task: None,
+            status_task: Task::ready(()),
             last_switch: None,
             _subscriptions,
         };
@@ -98,7 +168,8 @@ impl MeowApp {
             app.model.apply_snapshot(snapshot);
         }
         app.sync_list(cx);
-        app.start_polling(cx, refresh_rx);
+        app.restart_polling(cx);
+        app.start_status_polling(cx);
         app
     }
 
@@ -148,6 +219,340 @@ impl MeowApp {
                 .await;
             }
         });
+    }
+
+    fn restart_polling(&mut self, cx: &mut Context<Self>) {
+        let (refresh_tx, refresh_rx) = smol::channel::bounded(1);
+        self.refresh_tx = refresh_tx;
+        self.fetching = true;
+        self.start_polling(cx, refresh_rx);
+    }
+
+    fn start_status_polling(&mut self, cx: &mut Context<Self>) {
+        let service = self.service.clone();
+        let external_url = self.external_url.clone();
+        let external_secret = self.external_secret.clone();
+
+        self.status_task = cx.spawn(async move |this, cx| {
+            loop {
+                let service = service.clone();
+                let external_url = external_url.clone();
+                let external_secret = external_secret.clone();
+                let state = cx
+                    .background_spawn(async move {
+                        service.status(Some((&external_url, external_secret.as_deref())))
+                    })
+                    .await;
+
+                let alive = this
+                    .update(cx, |this, cx| {
+                        this.service_state = state;
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+
+                let executor = cx.background_executor().clone();
+                executor.timer(Duration::from_secs(8)).await;
+            }
+        });
+    }
+
+    fn switch_client(
+        &mut self,
+        client: Arc<MeowClient>,
+        mode: ConnectionMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.client = client;
+        self.mode = mode;
+        self.model = Model::default();
+        self.last_switch = None;
+        self.fetching = true;
+        self.sync_list(cx);
+        self.restart_polling(cx);
+        self.start_status_polling(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_setup(&mut self, cx: &mut Context<Self>) {
+        self.show_setup = !self.show_setup;
+        if self.show_setup {
+            self.setup_error = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn install_managed(
+        &mut self,
+        takeover: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.setup_busy {
+            return;
+        }
+
+        let subscription = self.subscription_input.read(cx).value().trim().to_string();
+        if subscription.is_empty() {
+            window.push_notification(
+                Notification::error("请先填写订阅地址").title("无法安装"),
+                cx,
+            );
+            return;
+        }
+
+        let Some(bundle) = self.service.bundle.clone() else {
+            window.push_notification(
+                Notification::error("找不到内置内核资源；开发环境先运行 make dev-core")
+                    .title("无法安装"),
+                cx,
+            );
+            return;
+        };
+
+        let request = InstallRequest {
+            subscription_url: Some(subscription),
+            direct_rules: self.settings.custom_direct_rules.clone(),
+            takeover_headless: takeover,
+            ..InstallRequest::default()
+        };
+        let request_path = match write_install_request(&request) {
+            Ok(path) => path,
+            Err(error) => {
+                window.push_notification(
+                    Notification::error(short_error(&error.to_string())).title("无法安装"),
+                    cx,
+                );
+                return;
+            }
+        };
+
+        let meowctl = bundle.meowctl();
+        self.setup_busy = true;
+        self.setup_error = None;
+        cx.notify();
+
+        self.install_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let args = vec![
+                "install".to_string(),
+                "--request".to_string(),
+                request_path.to_string_lossy().to_string(),
+            ];
+            let result = cx
+                .background_spawn(async move { run_as_admin(&meowctl, &args) })
+                .await;
+            let _ = std::fs::remove_file(&request_path);
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.setup_busy = false;
+                match result {
+                    Ok(_) => {
+                        this.settings.mode = ConnectionMode::Managed;
+                        let _ = this.settings.save();
+                        this.show_setup = false;
+                        this.setup_error = None;
+                        match MeowClient::new(this.service.managed_api_url()) {
+                            Ok(client) => {
+                                this.switch_client(Arc::new(client), ConnectionMode::Managed, cx);
+                                window.push_notification(
+                                    Notification::success("内置内核已安装，正在连接")
+                                        .title("服务就绪"),
+                                    cx,
+                                );
+                            }
+                            Err(error) => {
+                                this.setup_error = Some(error.to_string());
+                                window.push_notification(
+                                    Notification::error(short_error(&error.to_string()))
+                                        .title("连接失败"),
+                                    cx,
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let message = short_error(&error.to_string());
+                        this.setup_error = Some(message.clone());
+                        window
+                            .push_notification(Notification::error(message).title("安装失败"), cx);
+                        this.start_status_polling(cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn use_external(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.api_input.read(cx).value().trim().to_string();
+        let url = if value.is_empty() {
+            self.settings.external_api_url.clone()
+        } else {
+            value
+        };
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            window.push_notification(
+                Notification::error("API 地址需要以 http:// 或 https:// 开头").title("无法连接"),
+                cx,
+            );
+            return;
+        }
+
+        let client = match MeowClient::new(url.clone()) {
+            Ok(client) => Arc::new(client.with_secret(self.settings.external_secret.clone())),
+            Err(error) => {
+                window.push_notification(
+                    Notification::error(short_error(&error.to_string())).title("无法连接"),
+                    cx,
+                );
+                return;
+            }
+        };
+
+        self.settings.mode = ConnectionMode::External;
+        self.settings.external_api_url = url.clone();
+        let _ = self.settings.save();
+        self.external_url = url;
+        self.external_secret = self.settings.external_secret.clone();
+        self.setup_error = None;
+        self.show_setup = false;
+        self.switch_client(client, ConnectionMode::External, cx);
+        window.push_notification(Notification::success("已切换到外部服务"), cx);
+    }
+
+    pub(crate) fn uninstall_managed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setup_busy {
+            return;
+        }
+        let Some(bundle) = self.service.bundle.clone() else {
+            window.push_notification(
+                Notification::error("找不到内置内核资源").title("无法卸载"),
+                cx,
+            );
+            return;
+        };
+
+        let meowctl = bundle.meowctl();
+        self.setup_busy = true;
+        cx.notify();
+
+        self.install_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let args = vec!["uninstall".to_string()];
+            let result = cx
+                .background_spawn(async move { run_as_admin(&meowctl, &args) })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.setup_busy = false;
+                match result {
+                    Ok(_) => {
+                        this.settings.mode = ConnectionMode::External;
+                        let _ = this.settings.save();
+                        this.external_url = this.settings.external_api_url.clone();
+                        this.external_secret = this.settings.external_secret.clone();
+                        if let Ok(client) = MeowClient::new(this.external_url.clone()) {
+                            this.switch_client(
+                                Arc::new(client.with_secret(this.external_secret.clone())),
+                                ConnectionMode::External,
+                                cx,
+                            );
+                        }
+                        this.service_state = ServiceState::NotInstalled;
+                        this.show_setup = true;
+                        window.push_notification(
+                            Notification::success("内置内核已卸载").title("服务已停止"),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        let message = short_error(&error.to_string());
+                        this.setup_error = Some(message.clone());
+                        window
+                            .push_notification(Notification::error(message).title("卸载失败"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn start_managed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setup_busy {
+            return;
+        }
+        let Some(bundle) = self.service.bundle.clone() else {
+            window.push_notification(
+                Notification::error("找不到内置内核资源").title("无法启动"),
+                cx,
+            );
+            return;
+        };
+
+        let meowctl = bundle.meowctl();
+        self.setup_busy = true;
+        cx.notify();
+
+        self.install_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let args = vec!["start".to_string()];
+            let result = cx
+                .background_spawn(async move { run_as_admin(&meowctl, &args) })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.setup_busy = false;
+                match result {
+                    Ok(_) => {
+                        window.push_notification(
+                            Notification::success("正在启动内置内核").title("服务启动"),
+                            cx,
+                        );
+                        this.start_status_polling(cx);
+                    }
+                    Err(error) => {
+                        let message = short_error(&error.to_string());
+                        this.setup_error = Some(message.clone());
+                        window
+                            .push_notification(Notification::error(message).title("启动失败"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn mode_label(&self) -> &'static str {
+        match self.mode {
+            ConnectionMode::Managed => "内置内核",
+            ConnectionMode::External => "外部服务",
+            ConnectionMode::Auto => "自动",
+        }
+    }
+
+    pub(crate) fn service_summary(&self) -> String {
+        match &self.service_state {
+            ServiceState::Checking => "正在检查内核服务…".to_string(),
+            ServiceState::External { url, version } => format!(
+                "已连接外部服务 {url}{}",
+                version
+                    .as_deref()
+                    .map(|version| format!(" · {version}"))
+                    .unwrap_or_default()
+            ),
+            ServiceState::ManagedRunning { version, .. } => format!(
+                "内置内核运行中{}",
+                version
+                    .as_deref()
+                    .map(|version| format!(" · {version}"))
+                    .unwrap_or_default()
+            ),
+            ServiceState::ManagedStopped { .. } => "内置内核已安装，但当前未运行".to_string(),
+            ServiceState::NotInstalled => "未检测到 meow 内核".to_string(),
+            ServiceState::OldHeadlessInstalled => "检测到旧 meow-headless 服务".to_string(),
+            ServiceState::Failed { message } => format!("服务检查失败：{message}"),
+        }
     }
 
     fn apply_fetch(
@@ -482,6 +887,11 @@ impl MeowApp {
             "连接中断"
         } else if self.fetching {
             "连接中"
+        } else if matches!(
+            self.service_state,
+            ServiceState::NotInstalled | ServiceState::OldHeadlessInstalled
+        ) {
+            "未配置内核"
         } else {
             "未连接"
         }

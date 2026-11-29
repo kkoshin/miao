@@ -103,11 +103,13 @@ impl MeowApp {
         }
 
         right = right
+            .child(div().child(self.mode_label()))
+            .child(small_divider(theme))
             .child(div().child(mode_label(self.model.mode())))
             .child(small_divider(theme))
             .child(div().child(match self.model.version() {
                 Some(version) => format!("meow {version}"),
-                None => "meow-headless".to_string(),
+                None => self.mode_label().to_string(),
             }))
             .child(small_divider(theme))
             .child(

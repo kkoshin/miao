@@ -2,24 +2,22 @@
 //! states.
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    input::Input,
-    spinner::Spinner,
-    tag::Tag,
-    v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, button::Button, h_flex,
+    input::Input, tag::Tag, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{MeowApp, POLL_INTERVAL_SECS};
+use crate::app::MeowApp;
 use crate::ui::common::{chain_arrow, chain_chip, latency_pill, small_divider};
 
 impl MeowApp {
     pub(crate) fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.show_setup {
+            return self.render_service_panel(cx);
+        }
         if self.model.snapshot.is_none() {
-            return self.render_connection_state(cx);
+            return self.render_onboarding(cx);
         }
 
         let mut content = v_flex()
@@ -290,95 +288,6 @@ impl MeowApp {
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.refresh(cx);
                     })),
-            )
-            .into_any_element()
-    }
-
-    fn render_connection_state(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let endpoint = self.client.base_url().to_string();
-
-        if self.model.last_error.is_none() {
-            return v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .p_8()
-                .child(div().text_2xl().child(Spinner::new().color(theme.primary)))
-                .child(div().text_sm().font_medium().child("正在连接 meow API"))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(theme.muted_foreground)
-                        .child(endpoint),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground.opacity(0.65))
-                        .child(format!("每 {POLL_INTERVAL_SECS} 秒自动重试")),
-                )
-                .into_any_element();
-        }
-
-        let error = self.model.last_error.clone().unwrap_or_default();
-        v_flex()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .p_8()
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(480.))
-                    .gap_3()
-                    .p_6()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.danger.opacity(0.3))
-                    .bg(theme.muted)
-                    .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .size_8()
-                            .text_color(theme.danger),
-                    )
-                    .child(div().text_lg().font_semibold().child("无法连接 meow API"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .line_height(relative(1.5))
-                            .text_color(theme.muted_foreground)
-                            .child(error),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_color(theme.muted_foreground.opacity(0.8))
-                            .child(endpoint),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .items_center()
-                            .child(
-                                Button::new("retry")
-                                    .primary()
-                                    .small()
-                                    .label("重试")
-                                    .on_click(cx.listener(|this, _, _window, cx| {
-                                        this.refresh(cx);
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground.opacity(0.65))
-                                    .child("请确认 local.meow.headless 正在运行"),
-                            ),
-                    ),
             )
             .into_any_element()
     }

@@ -1,0 +1,232 @@
+//! Subscription download and the daily update pipeline.
+
+use std::io::Read;
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::{ConfigOptions, build_config};
+use crate::error::ServiceError;
+use crate::paths::ServicePaths;
+use crate::validate::validate_config;
+
+const SUBSCRIPTION_UA: &str = "clash-verge/v2.5.10";
+const MAX_SUBSCRIPTION_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SubscriptionStatus {
+    pub checked_at_unix: u64,
+    pub success: bool,
+    pub changed: bool,
+    pub error: Option<String>,
+}
+
+impl SubscriptionStatus {
+    pub fn read(path: &Path) -> Option<Self> {
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    }
+
+    pub fn write(&self, path: &Path) -> Result<(), ServiceError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        set_mode(&tmp, 0o644)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+}
+
+pub fn download_subscription(url: &str) -> Result<Vec<u8>, ServiceError> {
+    validate_subscription_url(url)?;
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(180))
+        .timeout_write(Duration::from_secs(10))
+        .build();
+    let response = agent
+        .get(url)
+        .set("User-Agent", SUBSCRIPTION_UA)
+        .call()
+        .map_err(|error| ServiceError::Subscription(format!("下载失败：{error}")))?;
+
+    let mut reader = response.into_reader().take(MAX_SUBSCRIPTION_BYTES + 1);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SUBSCRIPTION_BYTES {
+        return Err(ServiceError::Subscription(
+            "订阅文件超过 8 MiB，已拒绝".to_string(),
+        ));
+    }
+    if bytes.is_empty() {
+        return Err(ServiceError::Subscription("订阅文件为空".to_string()));
+    }
+    Ok(bytes)
+}
+
+pub fn build_subscription_config(
+    subscription: &[u8],
+    options: &ConfigOptions,
+) -> Result<Vec<u8>, ServiceError> {
+    Ok(build_config(subscription, options)?)
+}
+
+pub fn read_subscription_url(path: &Path) -> Result<String, ServiceError> {
+    let url = std::fs::read_to_string(path)?.trim().to_string();
+    validate_subscription_url(&url)?;
+    Ok(url)
+}
+
+pub fn write_subscription_url(path: &Path, url: &str) -> Result<(), ServiceError> {
+    validate_subscription_url(url)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("txt.tmp");
+    std::fs::write(&tmp, format!("{}\n", url.trim()))?;
+    set_mode(&tmp, 0o600)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+pub fn validate_subscription_url(url: &str) -> Result<(), ServiceError> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err(ServiceError::Subscription("订阅地址为空".to_string()));
+    }
+    if url.len() > 4096 {
+        return Err(ServiceError::Subscription("订阅地址过长".to_string()));
+    }
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(ServiceError::Subscription(
+            "订阅地址必须以 http:// 或 https:// 开头".to_string(),
+        ));
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(ServiceError::Subscription(
+            "订阅地址包含空白或控制字符".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Download, build, validate, compare, hot-reload and persist.
+///
+/// Runs as root from `local.meow.desktop.subscription`. The URL comes from the
+/// root-owned file, never from user input.
+pub fn update_subscription(
+    paths: &ServicePaths,
+    options: &ConfigOptions,
+    core: &Path,
+    api_url: &str,
+    secret: Option<&str>,
+) -> Result<SubscriptionStatus, ServiceError> {
+    let result = update_inner(paths, options, core, api_url, secret);
+    let status = match &result {
+        Ok(status) => status.clone(),
+        Err(error) => SubscriptionStatus {
+            checked_at_unix: now_unix(),
+            success: false,
+            changed: false,
+            error: Some(error.to_string()),
+        },
+    };
+    // Status is best-effort; a full disk should not hide the real error.
+    let _ = status.write(&paths.last_update_path());
+
+    result
+}
+
+fn update_inner(
+    paths: &ServicePaths,
+    options: &ConfigOptions,
+    core: &Path,
+    api_url: &str,
+    secret: Option<&str>,
+) -> Result<SubscriptionStatus, ServiceError> {
+    let url = read_subscription_url(&paths.subscription_url_path())?;
+    let subscription = download_subscription(&url)?;
+    let config = build_subscription_config(&subscription, options)?;
+
+    std::fs::create_dir_all(paths.tmp_dir())?;
+    set_mode(&paths.tmp_dir(), 0o700)?;
+    let temporary = paths.tmp_dir().join("config.yaml.new");
+    std::fs::write(&temporary, &config)?;
+    set_mode(&temporary, 0o600)?;
+
+    if let Err(error) = validate_config(core, &paths.root, &temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+
+    let changed = std::fs::read(paths.config_path())
+        .map(|old| old != config)
+        .unwrap_or(true);
+
+    if changed {
+        let client = meow_core::MeowClient::new(api_url)?.with_secret(secret.map(str::to_string));
+        if let Err(error) = client.reload_config(&config) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(ServiceError::Subscription(format!("热加载失败：{error}")));
+        }
+        std::fs::rename(&temporary, paths.config_path())?;
+        set_mode(&paths.config_path(), 0o600)?;
+    } else {
+        let _ = std::fs::remove_file(&temporary);
+    }
+
+    Ok(SubscriptionStatus {
+        checked_at_unix: now_unix(),
+        success: true,
+        changed,
+        error: None,
+    })
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn set_mode(path: &Path, mode: u32) -> Result<(), ServiceError> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unsafe_subscription_urls() {
+        assert!(validate_subscription_url("https://example.test/sub").is_ok());
+        assert!(validate_subscription_url("https://example.test/a b").is_err());
+        assert!(validate_subscription_url("file:///etc/passwd").is_err());
+        assert!(validate_subscription_url("").is_err());
+    }
+
+    #[test]
+    fn subscription_status_round_trips() {
+        let dir = std::env::temp_dir().join(format!("meow-service-status-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("last-update.json");
+        let status = SubscriptionStatus {
+            checked_at_unix: 123,
+            success: true,
+            changed: false,
+            error: None,
+        };
+        status.write(&path).unwrap();
+        let loaded = SubscriptionStatus::read(&path).unwrap();
+        assert_eq!(loaded.checked_at_unix, 123);
+        assert!(loaded.success);
+        assert!(!loaded.changed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -4266,6 +4266,7 @@ dependencies = [
 name = "meow-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "percent-encoding",
  "serde",
@@ -4284,6 +4285,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "meow-core",
+ "meow-service",
  "serde_json",
  "smol",
  "tracing",
@@ -4295,11 +4297,13 @@ name = "meow-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "meow-core",
  "regex",
  "serde",
  "serde-saphyr",
  "serde_json",
  "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]

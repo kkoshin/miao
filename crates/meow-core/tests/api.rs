@@ -3,6 +3,8 @@
 
 use std::thread;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use meow_core::{ApiError, MeowClient};
 use tiny_http::{Header, Response, Server, StatusCode};
 
@@ -193,4 +195,40 @@ fn reports_connection_failures_as_transport_errors() {
     let client = MeowClient::new(format!("http://127.0.0.1:{port}")).unwrap();
     let error = client.fetch_snapshot().unwrap_err();
     assert!(matches!(error, ApiError::Transport { .. }), "{error:?}");
+}
+
+#[test]
+fn probes_the_version_endpoint() {
+    let (base, handle) = serve(1, |method, url, request| {
+        assert_eq!(method, "GET");
+        assert_eq!(url, "/version");
+        request
+            .respond(
+                Response::from_string(r#"{"version":"v0.30.0","meta":true}"#)
+                    .with_header(json_header()),
+            )
+            .unwrap();
+    });
+
+    let version = MeowClient::new(base).unwrap().probe_version().unwrap();
+    handle.join().unwrap();
+    assert_eq!(version.version, "v0.30.0");
+}
+
+#[test]
+fn reloads_config_with_base64_payload_and_force() {
+    let (base, handle) = serve(1, |method, url, mut request| {
+        assert_eq!(method, "PUT");
+        assert_eq!(url, "/configs?force=true");
+        let mut body = String::new();
+        request.as_reader().read_to_string(&mut body).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let payload = BASE64.decode(value["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(payload, b"mode: rule\n");
+        request.respond(Response::empty(204)).unwrap();
+    });
+
+    let client = MeowClient::new(base).unwrap();
+    client.reload_config(b"mode: rule\n").unwrap();
+    handle.join().unwrap();
 }

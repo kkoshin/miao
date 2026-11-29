@@ -8,4 +8,4 @@ mod format;
 pub mod theme;
 mod ui;
 
-pub use app::MeowApp;
+pub use app::{AppBootstrap, MeowApp};

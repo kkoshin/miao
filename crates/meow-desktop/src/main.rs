@@ -4,8 +4,11 @@ use anyhow::{Context as _, Result};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use meow_core::{Expiry, MeowClient, format_bytes};
-use meow_desktop::MeowApp;
 use meow_desktop::theme;
+use meow_desktop::{AppBootstrap, MeowApp};
+use meow_service::{
+    AppSettings, ConnectionMode, ServiceController, ServiceState, SubscriptionStatus, tun_present,
+};
 use tracing_subscriber::EnvFilter;
 
 gpui_kit::actions!(meow_desktop, [Quit]);
@@ -26,11 +29,10 @@ fn run() -> Result<()> {
     if cli.check {
         return run_check(&cli);
     }
-    let client = Arc::new(
-        MeowClient::new(cli.api_url)
-            .with_context(|| "无法创建 meow API 客户端")?
-            .with_secret(cli.secret),
-    );
+
+    let settings = AppSettings::load();
+    let service = ServiceController::system();
+    let bootstrap = build_bootstrap(&cli, settings, service)?;
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -54,11 +56,10 @@ fn run() -> Result<()> {
                 ..TitleBar::window_options()
             };
 
-            let client = client.clone();
             let result = gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("meow desktop");
                 window.activate_window();
-                cx.new(|cx| MeowApp::new(window, cx, client.clone(), None))
+                cx.new(|cx| MeowApp::with_bootstrap(window, cx, bootstrap, None))
             });
             if let Err(error) = result {
                 eprintln!("meow-desktop: 无法创建窗口：{error:#}");
@@ -71,6 +72,64 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+fn build_bootstrap(
+    cli: &Cli,
+    settings: AppSettings,
+    service: ServiceController,
+) -> Result<AppBootstrap> {
+    let external_override = cli.api_url.clone();
+    let external_url = external_override.clone().unwrap_or_else(|| {
+        if settings.external_api_url.trim().is_empty() {
+            DEFAULT_API_URL.to_string()
+        } else {
+            settings.external_api_url.clone()
+        }
+    });
+
+    let mode = if external_override.is_some() {
+        ConnectionMode::External
+    } else {
+        match settings.mode {
+            ConnectionMode::External => ConnectionMode::External,
+            ConnectionMode::Managed => ConnectionMode::Managed,
+            ConnectionMode::Auto => {
+                if service.managed_installed() {
+                    ConnectionMode::Managed
+                } else {
+                    ConnectionMode::External
+                }
+            }
+        }
+    };
+
+    let url = match mode {
+        ConnectionMode::Managed => service.managed_api_url(),
+        _ => external_url.clone(),
+    };
+    let secret = if mode == ConnectionMode::External {
+        cli.secret
+            .clone()
+            .or_else(|| settings.external_secret.clone())
+    } else {
+        None
+    };
+
+    let client = Arc::new(
+        MeowClient::new(url)
+            .with_context(|| "无法创建 meow API 客户端")?
+            .with_secret(secret.clone()),
+    );
+
+    Ok(AppBootstrap {
+        client,
+        settings,
+        service,
+        mode,
+        external_url,
+        external_secret: secret,
+    })
+}
+
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("warn,meow_desktop=info"));
@@ -81,7 +140,7 @@ fn init_tracing() {
 }
 
 struct Cli {
-    api_url: String,
+    api_url: Option<String>,
     secret: Option<String>,
     check: bool,
 }
@@ -90,8 +149,7 @@ impl Cli {
     fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
         let mut api_url = std::env::var("MEOW_API_URL")
             .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_API_URL.to_string());
+            .filter(|value| !value.trim().is_empty());
         let mut secret = std::env::var("MEOW_API_SECRET")
             .ok()
             .filter(|value| !value.is_empty());
@@ -105,15 +163,16 @@ impl Cli {
                 }
                 "--check" => check = true,
                 "--api-url" => {
-                    api_url = args
-                        .next()
-                        .context("--api-url 需要一个值，例如 http://127.0.0.1:9090")?;
+                    api_url = Some(
+                        args.next()
+                            .context("--api-url 需要一个值，例如 http://127.0.0.1:9090")?,
+                    );
                 }
                 "--secret" => {
                     secret = Some(args.next().context("--secret 需要一个值")?);
                 }
                 _ if argument.starts_with("--api-url=") => {
-                    api_url = argument["--api-url=".len()..].to_string();
+                    api_url = Some(argument["--api-url=".len()..].to_string());
                 }
                 _ if argument.starts_with("--secret=") => {
                     secret = Some(argument["--secret=".len()..].to_string());
@@ -122,7 +181,10 @@ impl Cli {
             }
         }
 
-        if api_url.trim().is_empty() {
+        if api_url
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
             anyhow::bail!("API 地址不能为空");
         }
 
@@ -137,16 +199,48 @@ impl Cli {
 /// Headless diagnostics: fetch the same snapshot the window uses and print a
 /// compact summary. No window server required.
 fn run_check(cli: &Cli) -> Result<()> {
-    let client = MeowClient::new(cli.api_url.clone())
-        .with_context(|| "无法创建 meow API 客户端")?
-        .with_secret(cli.secret.clone());
-    let snapshot = client
-        .fetch_snapshot()
-        .with_context(|| format!("无法从 {} 读取 meow API", cli.api_url))?;
+    let settings = AppSettings::load();
+    let service = ServiceController::system();
+    let bootstrap = build_bootstrap(cli, settings, service)?;
 
-    println!("API      {}", cli.api_url);
+    let state = bootstrap.service.status(Some((
+        &bootstrap.external_url,
+        bootstrap.external_secret.as_deref(),
+    )));
+
+    println!("连接     {}", mode_label(bootstrap.mode));
+    println!("服务     {}", describe_state(&state));
+    println!("API      {}", bootstrap.client.base_url());
+    println!("运行目录 {}", bootstrap.service.paths.root.display());
+    println!(
+        "TUN      {}",
+        if tun_present() {
+            "已启用"
+        } else {
+            "未启用"
+        }
+    );
+    match SubscriptionStatus::read(&bootstrap.service.paths.last_update_path()) {
+        Some(update) => {
+            let text = if let Some(error) = update.error {
+                format!("失败：{error}")
+            } else if update.changed {
+                "成功（配置有更新）".to_string()
+            } else {
+                "成功（配置无变化）".to_string()
+            };
+            println!("订阅     {}（{}）", update.checked_at_unix, text);
+        }
+        None => println!("订阅     尚无更新记录"),
+    }
+
+    let snapshot = bootstrap
+        .client
+        .fetch_snapshot()
+        .with_context(|| format!("无法从 {} 读取 meow API", bootstrap.client.base_url()))?;
+
     println!("版本     {}", snapshot.version.as_deref().unwrap_or("未知"));
-    println!("模式     {}", snapshot.mode.as_deref().unwrap_or("未知"));
+    println!("内核模式 {}", snapshot.mode.as_deref().unwrap_or("未知"));
 
     let groups = snapshot.groups().count();
     let nodes = snapshot
@@ -179,7 +273,7 @@ fn run_check(cli: &Cli) -> Result<()> {
         println!("当前出口 {}", snapshot.primary_chain().join(" -> "));
     }
 
-    if let Ok(totals) = client.connections_totals() {
+    if let Ok(totals) = bootstrap.client.connections_totals() {
         println!(
             "本次流量 ↓ {}  ↑ {}",
             format_bytes(totals.download),
@@ -188,6 +282,38 @@ fn run_check(cli: &Cli) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn mode_label(mode: ConnectionMode) -> &'static str {
+    match mode {
+        ConnectionMode::Managed => "内置内核",
+        ConnectionMode::External => "外部服务",
+        ConnectionMode::Auto => "自动",
+    }
+}
+
+fn describe_state(state: &ServiceState) -> String {
+    match state {
+        ServiceState::Checking => "检查中".to_string(),
+        ServiceState::External { url, version } => format!(
+            "外部服务 {url}{}",
+            version
+                .as_deref()
+                .map(|version| format!(" · {version}"))
+                .unwrap_or_default()
+        ),
+        ServiceState::ManagedRunning { version, .. } => format!(
+            "内置内核运行中{}",
+            version
+                .as_deref()
+                .map(|version| format!(" · {version}"))
+                .unwrap_or_default()
+        ),
+        ServiceState::ManagedStopped { .. } => "内置内核已安装但未运行".to_string(),
+        ServiceState::NotInstalled => "未安装".to_string(),
+        ServiceState::OldHeadlessInstalled => "检测到旧 meow-headless".to_string(),
+        ServiceState::Failed { message } => format!("失败：{message}"),
+    }
 }
 
 fn print_help() {
