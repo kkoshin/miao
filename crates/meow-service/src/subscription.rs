@@ -43,8 +43,10 @@ pub fn download_subscription(url: &str) -> Result<Vec<u8>, ServiceError> {
     validate_subscription_url(url)?;
 
     let agent = ureq::AgentBuilder::new()
+        .resolver(ipv4_first_resolver)
+        .timeout(Duration::from_secs(120))
         .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(180))
+        .timeout_read(Duration::from_secs(60))
         .timeout_write(Duration::from_secs(10))
         .build();
     let response = agent
@@ -230,6 +232,23 @@ fn now_unix() -> u64 {
         .as_secs()
 }
 
+/// Prefer IPv4 when a host publishes both records. Some networks have broken
+/// IPv6 connectivity; without this a subscription download can hang after the
+/// TCP connection succeeds but no data arrives.
+fn ipv4_first_resolver(netloc: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    use std::net::ToSocketAddrs as _;
+    let mut addresses: Vec<std::net::SocketAddr> = netloc.to_socket_addrs()?.collect();
+    sort_ipv4_first(&mut addresses);
+    Ok(addresses)
+}
+
+fn sort_ipv4_first(addresses: &mut [std::net::SocketAddr]) {
+    addresses.sort_by_key(|address| match address {
+        std::net::SocketAddr::V4(_) => 0,
+        std::net::SocketAddr::V6(_) => 1,
+    });
+}
+
 fn set_mode(path: &Path, mode: u32) -> Result<(), ServiceError> {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
@@ -265,5 +284,17 @@ mod tests {
         assert!(loaded.success);
         assert!(!loaded.changed);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolver_prefers_ipv4() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+        let mut addresses = vec![
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 443),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 443),
+        ];
+        sort_ipv4_first(&mut addresses);
+        assert!(addresses[0].is_ipv4());
     }
 }
