@@ -15,7 +15,7 @@ pub use authorize::run_as_admin;
 pub use config::{ConfigError, ConfigOptions, RegionRule, build_config};
 pub use error::ServiceError;
 pub use installer::{
-    InstallOutcome, InstallRequest, install, start, stop, uninstall, write_install_request,
+    InstallOutcome, InstallRequest, install, start, stop, uninstall, upgrade, write_install_request,
 };
 pub use launcher::run_core;
 pub use paths::{
@@ -28,7 +28,7 @@ pub use service::{
 };
 pub use settings::{AppSettings, ConnectionMode};
 pub use subscription::{
-    SubscriptionStatus, download_subscription, read_subscription_url, update_subscription,
-    validate_subscription_url,
+    SubscriptionStatus, download_subscription, read_subscription_url, reconfigure,
+    update_subscription, validate_subscription_url, write_options, write_options_file,
 };
 pub use validate::validate_config;

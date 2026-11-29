@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use meow_service::{
     AppSettings, BundlePaths, ConnectionMode, InstallRequest, InstalledManifest, ServiceController,
-    ServicePaths, ServiceState, install, uninstall,
+    ServicePaths, ServiceState, install, uninstall, upgrade,
 };
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -28,10 +28,20 @@ fn set_exec(path: &Path) {
 }
 
 fn fake_bundle(root: &Path) -> BundlePaths {
+    fake_bundle_version(root, "0.30.0")
+}
+
+fn fake_bundle_version(root: &Path, version: &str) -> BundlePaths {
     let core_dir = root.join("core");
     std::fs::create_dir_all(&core_dir).unwrap();
     let core = core_dir.join("meow");
-    std::fs::write(&core, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::write(
+        &core,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then echo \"Meow Meta {version}\"; fi\nexit 0\n"
+        ),
+    )
+    .unwrap();
     set_exec(&core);
     std::fs::write(core_dir.join("Country.mmdb"), b"fake").unwrap();
     std::fs::write(core_dir.join("meowctl"), b"fake").unwrap();
@@ -173,4 +183,39 @@ fn status_reports_old_headless_when_present() {
     assert!(!controller.managed_installed());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn upgrade_preserves_config_and_records_new_core_version() {
+    let dir = temp_dir("upgrade");
+    let bundle = fake_bundle(&dir);
+    let paths = ServicePaths::with_prefix(dir.join("prefix"));
+    install(&paths, &bundle, &request(), false, true).unwrap();
+
+    let config_before = std::fs::read(paths.config_path()).unwrap();
+    let options_before = std::fs::read(paths.options_path()).unwrap();
+
+    let new_bundle = fake_bundle_version(&dir.join("new"), "0.31.0");
+    let outcome = upgrade(&paths, &new_bundle, true).unwrap();
+    assert_eq!(outcome.core_version.as_deref(), Some("0.31.0"));
+    assert!(!outcome.config_changed);
+    assert_eq!(std::fs::read(paths.config_path()).unwrap(), config_before);
+    assert_eq!(std::fs::read(paths.options_path()).unwrap(), options_before);
+
+    let manifest: InstalledManifest =
+        serde_json::from_str(&std::fs::read_to_string(paths.manifest_path()).unwrap()).unwrap();
+    assert_eq!(manifest.core_version.as_deref(), Some("0.31.0"));
+    assert!(!manifest.took_over_headless);
+
+    uninstall(&paths, true, true).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn old_manifest_without_takeover_field_defaults_false() {
+    let manifest: InstalledManifest = serde_json::from_str(
+        r#"{"app_version":"0.1.0","core_version":"0.30.0","installed_at_unix":1,"api_port":9090,"mixed_port":7890}"#,
+    )
+    .unwrap();
+    assert!(!manifest.took_over_headless);
 }

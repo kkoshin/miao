@@ -19,6 +19,8 @@ pub struct InstalledManifest {
     pub installed_at_unix: u64,
     pub api_port: u16,
     pub mixed_port: u16,
+    #[serde(default)]
+    pub took_over_headless: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

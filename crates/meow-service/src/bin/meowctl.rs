@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use meow_service::{
     BundlePaths, ConfigOptions, InstallRequest, ServiceController, ServicePaths,
-    SubscriptionStatus, build_config, install, run_core, start, stop, tun_present, uninstall,
-    update_subscription,
+    SubscriptionStatus, build_config, install, reconfigure, run_core, start, stop, tun_present,
+    uninstall, update_subscription, upgrade,
 };
 use serde::Serialize;
 
@@ -24,6 +24,8 @@ fn run() -> Result<()> {
         Some("validate") => validate_cmd(args),
         Some("install") => install_cmd(args),
         Some("uninstall") => uninstall_cmd(args),
+        Some("upgrade") => upgrade_cmd(args),
+        Some("reconfigure") => reconfigure_cmd(args),
         Some("run") => run_cmd(args),
         Some("update") => update_cmd(args),
         Some("status") => status_cmd(args),
@@ -237,6 +239,82 @@ fn uninstall_cmd(mut args: impl Iterator<Item = String>) -> Result<()> {
         .unwrap_or_else(ServicePaths::system);
     uninstall(&paths, purge, skip_launchctl)?;
     println!("已卸载{}", if purge { "并清理运行目录" } else { "" });
+    Ok(())
+}
+
+fn upgrade_cmd(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let mut prefix: Option<PathBuf> = None;
+    let mut skip_launchctl = false;
+
+    while let Some(argument) = args.next() {
+        match argument.as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "用法: meowctl upgrade [--prefix <dir>] [--skip-launchctl]\n\n用当前 bundle 里的 meow/meowctl 替换已安装内核，保留配置、订阅地址和 options。"
+                );
+                return Ok(());
+            }
+            "--prefix" => {
+                prefix = Some(PathBuf::from(args.next().context("--prefix 需要一个目录")?));
+            }
+            "--skip-launchctl" => skip_launchctl = true,
+            value => bail!("未知参数：{value}"),
+        }
+    }
+
+    let paths = prefix
+        .map(ServicePaths::with_prefix)
+        .unwrap_or_else(ServicePaths::system);
+    let bundle = BundlePaths::from_current_exe()
+        .context("meowctl 必须和 meow、Country.mmdb 放在同一目录（make dev-core）")?;
+    let outcome = upgrade(&paths, &bundle, skip_launchctl)?;
+    println!("{}", serde_json::to_string_pretty(&outcome)?);
+    Ok(())
+}
+
+fn reconfigure_cmd(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let mut options_path: Option<PathBuf> = None;
+    let mut run_dir: Option<PathBuf> = None;
+    let mut core: Option<PathBuf> = None;
+    let mut api: Option<String> = None;
+    let mut secret: Option<String> = None;
+
+    while let Some(argument) = args.next() {
+        match argument.as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "用法: meowctl reconfigure --options <json> --run-dir <dir> --core <path> [--api <url>] [--secret <s>]\n\n读取已有的 root 订阅地址，用新的 options 重建、校验并热加载配置。"
+                );
+                return Ok(());
+            }
+            "--options" => {
+                options_path = Some(PathBuf::from(
+                    args.next().context("--options 需要一个路径")?,
+                ));
+            }
+            "--run-dir" => {
+                run_dir = Some(PathBuf::from(
+                    args.next().context("--run-dir 需要一个目录")?,
+                ));
+            }
+            "--core" => core = Some(PathBuf::from(args.next().context("--core 需要一个路径")?)),
+            "--api" => api = Some(args.next().context("--api 需要一个 URL")?),
+            "--secret" => secret = Some(args.next().context("--secret 需要一个值")?),
+            value => bail!("未知参数：{value}"),
+        }
+    }
+
+    let options_path = options_path.context("缺少 --options")?;
+    let run_dir = run_dir.context("缺少 --run-dir")?;
+    let core = core.context("缺少 --core")?;
+    let text = std::fs::read_to_string(&options_path)
+        .with_context(|| format!("无法读取 options：{}", options_path.display()))?;
+    let options: ConfigOptions = serde_json::from_str(&text)?;
+    let api = api.unwrap_or_else(|| format!("http://127.0.0.1:{}", options.api_port));
+    let paths = ServicePaths::from_root(run_dir);
+
+    let status = reconfigure(&paths, &options, &core, &api, secret.as_deref())?;
+    println!("{}", serde_json::to_string_pretty(&status)?);
     Ok(())
 }
 
@@ -458,12 +536,14 @@ fn print_help() {
   meowctl validate --core <path> --run-dir <dir> --config <path>
   meowctl install --request <json> [--dry-run] [--prefix <dir>]
   meowctl uninstall [--purge] [--prefix <dir>]
+  meowctl upgrade [--prefix <dir>] [--skip-launchctl]
+  meowctl reconfigure --options <json> --run-dir <dir> --core <path>
   meowctl run --core <path> --run-dir <dir> --config <path>
   meowctl update --run-dir <dir> --core <path> [--api <url>]
   meowctl status [--json] [--external-url <url>]
   meowctl start | stop [--prefix <dir>]
 
-install/uninstall/start/stop 需要 root；status 和 build-config 不需要。"
+install/uninstall/upgrade/reconfigure/start/stop 需要 root；status 和 build-config 不需要。"
     );
 }
 

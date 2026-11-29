@@ -1,7 +1,7 @@
 //! Subscription download and the daily update pipeline.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,43 @@ pub fn validate_subscription_url(url: &str) -> Result<(), ServiceError> {
             "订阅地址包含空白或控制字符".to_string(),
         ));
     }
+    Ok(())
+}
+
+/// Persist the generated options for the daily updater.
+pub fn write_options(paths: &ServicePaths, options: &ConfigOptions) -> Result<(), ServiceError> {
+    write_private_json(&paths.options_path(), options)
+}
+
+/// Write an options request for `meowctl reconfigure`; the file is user-private
+/// and is read by the root helper.
+pub fn write_options_file(options: &ConfigOptions) -> Result<PathBuf, ServiceError> {
+    let path = crate::paths::user_data_dir().join("reconfigure-options.json");
+    write_private_json(&path, options)?;
+    Ok(path)
+}
+
+/// Rebuild with new rules/ports without changing the subscription URL. Used by
+/// the settings panel when the user edits custom DIRECT rules.
+pub fn reconfigure(
+    paths: &ServicePaths,
+    options: &ConfigOptions,
+    core: &Path,
+    api_url: &str,
+    secret: Option<&str>,
+) -> Result<SubscriptionStatus, ServiceError> {
+    write_options(paths, options)?;
+    update_subscription(paths, options, core, api_url, secret)
+}
+
+fn write_private_json<T: Serialize>(path: &Path, value: &T) -> Result<(), ServiceError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
+    set_mode(&tmp, 0o600)?;
+    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 

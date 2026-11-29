@@ -215,6 +215,7 @@ fn install_inner(
         installed_at_unix: now_unix(),
         api_port: request.api_port,
         mixed_port: request.mixed_port,
+        took_over_headless: *took_over,
     };
     write_json(&paths.manifest_path(), &manifest, 0o644)?;
 
@@ -225,6 +226,72 @@ fn install_inner(
         run_dir: paths.root.clone(),
         core_version: manifest.core_version,
         config_changed,
+    })
+}
+
+/// Replace the installed binaries while keeping config, subscription URL and
+/// options. Used when the app ships a newer meow/meowctl build.
+pub fn upgrade(
+    paths: &ServicePaths,
+    bundle: &BundlePaths,
+    skip_launchctl: bool,
+) -> Result<InstallOutcome, ServiceError> {
+    let system = paths.root == ServicePaths::system().root;
+    let skip_launchctl = skip_launchctl || !system;
+    if !skip_launchctl && !is_root() {
+        return Err(ServiceError::NotRoot);
+    }
+    if !paths.config_path().is_file() {
+        return Err(ServiceError::Installer(
+            "内置内核尚未安装（缺少 config.yaml）".to_string(),
+        ));
+    }
+
+    let options_text = fs::read_to_string(paths.options_path()).map_err(|_| {
+        ServiceError::Installer("内置内核尚未安装（缺少 options.json）".to_string())
+    })?;
+    let options: ConfigOptions = serde_json::from_str(&options_text)?;
+    let old_manifest = read_manifest(paths);
+    let request = InstallRequest {
+        api_port: options.api_port,
+        mixed_port: options.mixed_port,
+        ..InstallRequest::default()
+    };
+
+    stop_labels(skip_launchctl)?;
+    if !skip_launchctl {
+        wait_for_ports(&[options.api_port, options.mixed_port])?;
+    }
+
+    create_layout(paths)?;
+    copy_atomic(&bundle.core(), &paths.core_path(), 0o755)?;
+    copy_atomic(&bundle.country(), &paths.country_path(), 0o644)?;
+    copy_atomic(&bundle.meowctl(), &paths.meowctl_path(), 0o755)?;
+    write_plists(paths, &request)?;
+
+    if !skip_launchctl {
+        start_launchd(paths, options.api_port)?;
+    }
+
+    let manifest = InstalledManifest {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        core_version: core_version(&paths.core_path()),
+        installed_at_unix: now_unix(),
+        api_port: options.api_port,
+        mixed_port: options.mixed_port,
+        took_over_headless: old_manifest
+            .map(|manifest| manifest.took_over_headless)
+            .unwrap_or(false),
+    };
+    write_json(&paths.manifest_path(), &manifest, 0o644)?;
+
+    Ok(InstallOutcome {
+        dry_run: false,
+        installed: true,
+        api_url: format!("http://127.0.0.1:{}", options.api_port),
+        run_dir: paths.root.clone(),
+        core_version: manifest.core_version,
+        config_changed: false,
     })
 }
 
@@ -242,12 +309,18 @@ pub fn uninstall(
     if !skip_launchctl {
         stop_labels(false)?;
     }
+    let took_over = read_manifest(paths)
+        .map(|manifest| manifest.took_over_headless)
+        .unwrap_or(false);
     let _ = fs::remove_file(paths.main_plist_path());
     let _ = fs::remove_file(paths.subscription_plist_path());
     // Manifest marks "managed install present"; without it status falls back
     // to external/not-installed even when config and logs are kept.
     let _ = fs::remove_file(paths.manifest_path());
 
+    if took_over && !skip_launchctl {
+        restore_old_headless(paths);
+    }
     if purge {
         let _ = fs::remove_dir_all(&paths.root);
     }
@@ -367,6 +440,11 @@ fn stop_labels(skip_launchctl: bool) -> Result<(), ServiceError> {
         launchctl(&["bootout", &format!("system/{label}")], true)?;
     }
     Ok(())
+}
+
+fn read_manifest(paths: &ServicePaths) -> Option<InstalledManifest> {
+    let text = fs::read_to_string(paths.manifest_path()).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 fn takeover_old_headless() -> Result<(), ServiceError> {

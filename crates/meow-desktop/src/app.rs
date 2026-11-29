@@ -17,8 +17,9 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use meow_core::{MeowClient, Model, Snapshot};
 use meow_service::{
-    AppSettings, ConnectionMode, InstallRequest, ServiceController, ServiceState, run_as_admin,
-    write_install_request,
+    AppSettings, ConfigOptions, ConnectionMode, DEFAULT_API_PORT, InstallRequest,
+    InstalledManifest, ServiceController, ServiceState, SubscriptionStatus, core_version,
+    run_as_admin, write_install_request, write_options_file,
 };
 
 use crate::ui::node_list::{NodeListDelegate, split_pending};
@@ -50,6 +51,10 @@ pub struct MeowApp {
     pub(crate) show_setup: bool,
     pub(crate) subscription_input: Entity<InputState>,
     pub(crate) api_input: Entity<InputState>,
+    pub(crate) secret_input: Entity<InputState>,
+    pub(crate) direct_rule_input: Entity<InputState>,
+    pub(crate) last_update: Option<SubscriptionStatus>,
+    pub(crate) bundled_core_version: Option<String>,
     pub(crate) setup_busy: bool,
     pub(crate) setup_error: Option<String>,
     pub(crate) search_input: Entity<InputState>,
@@ -113,6 +118,24 @@ impl MeowApp {
             state.set_value(&bootstrap.external_url, window, cx);
         });
 
+        let secret_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("API Secret（可选）"));
+        let initial_secret = bootstrap.settings.external_secret.clone();
+        if let Some(secret) = initial_secret.as_deref() {
+            secret_input.update(cx, |state, cx| {
+                state.set_value(secret, window, cx);
+            });
+        }
+
+        let direct_rule_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("DOMAIN-SUFFIX,example.test,DIRECT"));
+
+        let bundled_core_version = bootstrap
+            .service
+            .bundle
+            .as_ref()
+            .and_then(|bundle| core_version(&bundle.core()));
+
         let _subscriptions = vec![
             cx.subscribe_in(&search_input, window, {
                 move |this, _, event: &InputEvent, window, cx| {
@@ -149,6 +172,10 @@ impl MeowApp {
             show_setup: false,
             subscription_input,
             api_input,
+            secret_input,
+            direct_rule_input,
+            last_update: None,
+            bundled_core_version,
             setup_busy: false,
             setup_error: None,
             search_input,
@@ -238,15 +265,20 @@ impl MeowApp {
                 let service = service.clone();
                 let external_url = external_url.clone();
                 let external_secret = external_secret.clone();
-                let state = cx
+                let paths = service.paths.clone();
+                let (state, last_update) = cx
                     .background_spawn(async move {
-                        service.status(Some((&external_url, external_secret.as_deref())))
+                        let state =
+                            service.status(Some((&external_url, external_secret.as_deref())));
+                        let last_update = SubscriptionStatus::read(&paths.last_update_path());
+                        (state, last_update)
                     })
                     .await;
 
                 let alive = this
                     .update(cx, |this, cx| {
                         this.service_state = state;
+                        this.last_update = last_update;
                         cx.notify();
                     })
                     .is_ok();
@@ -401,6 +433,13 @@ impl MeowApp {
             return;
         }
 
+        let secret = self.secret_input.read(cx).value().trim().to_string();
+        self.settings.external_secret = if secret.is_empty() {
+            None
+        } else {
+            Some(secret)
+        };
+
         let client = match MeowClient::new(url.clone()) {
             Ok(client) => Arc::new(client.with_secret(self.settings.external_secret.clone())),
             Err(error) => {
@@ -463,7 +502,10 @@ impl MeowApp {
                         this.service_state = ServiceState::NotInstalled;
                         this.show_setup = true;
                         window.push_notification(
-                            Notification::success("内置内核已卸载").title("服务已停止"),
+                            Notification::success(
+                                "内置内核已卸载；如曾接管旧 headless，已尝试恢复",
+                            )
+                            .title("服务已停止"),
                             cx,
                         );
                     }
@@ -521,6 +563,260 @@ impl MeowApp {
                 cx.notify();
             });
         }));
+    }
+
+    pub(crate) fn installed_manifest(&self) -> Option<&InstalledManifest> {
+        match &self.service_state {
+            ServiceState::ManagedRunning { manifest, .. } => manifest.as_ref(),
+            ServiceState::ManagedStopped { manifest } => manifest.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn core_update_available(&self) -> bool {
+        let Some(bundled) = self.bundled_core_version.as_deref() else {
+            return false;
+        };
+        match self.installed_manifest() {
+            Some(manifest) => manifest.core_version.as_deref() != Some(bundled),
+            None => false,
+        }
+    }
+
+    pub(crate) fn add_direct_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rule = self.direct_rule_input.read(cx).value().trim().to_string();
+        if rule.is_empty() {
+            return;
+        }
+        if !self
+            .settings
+            .custom_direct_rules
+            .iter()
+            .any(|existing| existing == &rule)
+        {
+            self.settings.custom_direct_rules.push(rule);
+            let _ = self.settings.save();
+        }
+        self.direct_rule_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn remove_direct_rule(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.settings.custom_direct_rules.len() {
+            self.settings.custom_direct_rules.remove(index);
+            let _ = self.settings.save();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn apply_direct_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setup_busy {
+            return;
+        }
+        let _ = self.settings.save();
+        if !self.service.managed_installed() {
+            window.push_notification(Notification::info("规则已保存，安装内置内核时生效"), cx);
+            return;
+        }
+
+        let Some(bundle) = self.service.bundle.clone() else {
+            window.push_notification(
+                Notification::error("找不到内置内核资源").title("无法应用"),
+                cx,
+            );
+            return;
+        };
+        let manifest = self.service.manifest();
+        let options = ConfigOptions {
+            mixed_port: manifest
+                .as_ref()
+                .map(|manifest| manifest.mixed_port)
+                .unwrap_or(7890),
+            api_port: manifest
+                .as_ref()
+                .map(|manifest| manifest.api_port)
+                .unwrap_or(DEFAULT_API_PORT),
+            direct_rules: self.settings.custom_direct_rules.clone(),
+            ..ConfigOptions::default()
+        };
+        let options_path = match write_options_file(&options) {
+            Ok(path) => path,
+            Err(error) => {
+                window.push_notification(
+                    Notification::error(short_error(&error.to_string())).title("无法应用"),
+                    cx,
+                );
+                return;
+            }
+        };
+
+        let meowctl = bundle.meowctl();
+        let paths = self.service.paths.clone();
+        let api = self.service.managed_api_url();
+        self.setup_busy = true;
+        cx.notify();
+
+        self.install_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let args = vec![
+                "reconfigure".to_string(),
+                "--options".to_string(),
+                options_path.to_string_lossy().to_string(),
+                "--run-dir".to_string(),
+                paths.root.to_string_lossy().to_string(),
+                "--core".to_string(),
+                paths.core_path().to_string_lossy().to_string(),
+                "--api".to_string(),
+                api,
+            ];
+            let result = cx
+                .background_spawn(async move { run_as_admin(&meowctl, &args) })
+                .await;
+            let _ = std::fs::remove_file(&options_path);
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.setup_busy = false;
+                match result {
+                    Ok(_) => {
+                        this.setup_error = None;
+                        this.start_status_polling(cx);
+                        window.push_notification(
+                            Notification::success("自定义规则已应用").title("配置已更新"),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        let message = short_error(&error.to_string());
+                        this.setup_error = Some(message.clone());
+                        window
+                            .push_notification(Notification::error(message).title("应用失败"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn update_subscription_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setup_busy {
+            return;
+        }
+        if !self.service.managed_installed() {
+            window.push_notification(
+                Notification::info("内置内核尚未安装").title("无法更新订阅"),
+                cx,
+            );
+            return;
+        }
+        let Some(bundle) = self.service.bundle.clone() else {
+            window.push_notification(
+                Notification::error("找不到内置内核资源").title("无法更新订阅"),
+                cx,
+            );
+            return;
+        };
+
+        let meowctl = bundle.meowctl();
+        let paths = self.service.paths.clone();
+        let api = self.service.managed_api_url();
+        self.setup_busy = true;
+        cx.notify();
+
+        self.install_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let args = vec![
+                "update".to_string(),
+                "--run-dir".to_string(),
+                paths.root.to_string_lossy().to_string(),
+                "--core".to_string(),
+                paths.core_path().to_string_lossy().to_string(),
+                "--api".to_string(),
+                api,
+            ];
+            let result = cx
+                .background_spawn(async move { run_as_admin(&meowctl, &args) })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.setup_busy = false;
+                match result {
+                    Ok(_) => {
+                        this.setup_error = None;
+                        this.start_status_polling(cx);
+                        window.push_notification(
+                            Notification::success("订阅已更新").title("配置已刷新"),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        let message = short_error(&error.to_string());
+                        this.setup_error = Some(message.clone());
+                        window.push_notification(
+                            Notification::error(message).title("订阅更新失败"),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn upgrade_managed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setup_busy {
+            return;
+        }
+        let Some(bundle) = self.service.bundle.clone() else {
+            window.push_notification(
+                Notification::error("找不到内置内核资源").title("无法更新"),
+                cx,
+            );
+            return;
+        };
+
+        let meowctl = bundle.meowctl();
+        self.setup_busy = true;
+        cx.notify();
+
+        self.install_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { run_as_admin(&meowctl, &["upgrade".to_string()]) })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.setup_busy = false;
+                match result {
+                    Ok(_) => {
+                        this.setup_error = None;
+                        this.start_status_polling(cx);
+                        window.push_notification(
+                            Notification::success("内核已更新").title("更新完成"),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        let message = short_error(&error.to_string());
+                        this.setup_error = Some(message.clone());
+                        window
+                            .push_notification(Notification::error(message).title("更新失败"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn open_logs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.service.paths.log_dir();
+        if let Err(error) = std::process::Command::new("/usr/bin/open")
+            .arg(&path)
+            .spawn()
+        {
+            window.push_notification(
+                Notification::error(short_error(&error.to_string())).title("无法打开日志"),
+                cx,
+            );
+        }
     }
 
     pub(crate) fn mode_label(&self) -> &'static str {

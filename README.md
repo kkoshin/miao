@@ -76,7 +76,7 @@ TUN      已启用
 open dist/meow-desktop.app
 ```
 
-### 托管内核（P1）
+### 托管内核
 
 默认行为不变：如果 9090 已有 meow API（例如正在运行的 meow-headless），App 直接使用它。要试内置内核：
 
@@ -87,16 +87,22 @@ cargo run          # BundlePaths 自动发现 target/dev-core
 
 - 没有可用服务时，内容区显示 onboarding：填订阅地址安装内置内核，或连接已有服务。
 - 标题栏齿轮打开“内核服务”面板：安装/启动/卸载内置内核、切换外部 API、查看状态。
-- 内置内核使用 root LaunchDaemon `local.meow.desktop`，首次安装需要管理员授权。检测到旧 `local.meow.headless` 时可选“接管”，会先停用旧 headless 和它的订阅任务（保留文件）。
+- 内置内核使用 root LaunchDaemon `local.meow.desktop`，首次安装需要管理员授权。检测到旧 `local.meow.headless` 时可选“接管”，会先停用旧 headless 和它的订阅任务（保留文件）；卸载内置内核时会尝试恢复旧 label。
 - 订阅由 `local.meow.desktop.subscription` 每 24 小时调用 `meowctl update`：下载、生成、`meow -t` 校验、热加载，再写回 root 配置。
+- 服务面板还支持：
+  - 自定义 DIRECT 规则（保存后读取已保存的订阅地址并热加载）
+  - 立即更新订阅、更换订阅地址
+  - App 内置内核版本比已安装新时显示“可更新”，一键升级
+  - 打开日志目录
 - 诊断：
 
 ```bash
 target/dev-core/meowctl status
 target/dev-core/meowctl status --json
+target/dev-core/meowctl upgrade --skip-launchctl --prefix /tmp/meow-test
 ```
 
-P1 还没做完整的设置 UI。自定义 DIRECT 规则可写入 `~/Library/Application Support/meow-desktop/settings.json` 的 `custom_direct_rules`；订阅地址在首次安装时填写，修改订阅地址或端口要等 P2。macOS 打包脚本会把 `meow`、`Country.mmdb`、`meowctl` 放进 `Contents/Resources/core/`。
+端口、系统代理/TUN 开关还没有 UI；签名、公证和 arm64 见已知限制。macOS 打包脚本会把 `meow`、`Country.mmdb`、`meowctl` 放进 `Contents/Resources/core/`。
 
 ## 项目结构
 
@@ -117,7 +123,7 @@ meow-desktop/
     ├── meow-service/           # 无 GPUI 依赖：配置生成、服务检测、安装与订阅
     │   ├── src/config.rs       # build-config.rb 的 Rust 移植
     │   ├── src/{installer,service,subscription,paths,settings,authorize,launcher}.rs
-    │   ├── src/bin/meowctl.rs  # install/run/update/status/build-config/validate
+    │   ├── src/bin/meowctl.rs  # install/upgrade/reconfigure/run/update/status/build-config
     │   └── tests/fixtures/     # 脱敏订阅与 Ruby 参考输出
     └── meow-desktop/           # lib + bin：UI、主题、任务、CLI
         ├── src/main.rs         # 引导、CLI、--check
@@ -191,8 +197,8 @@ cargo run -p meow-desktop --features snapshot --example snapshot \
 ## 已知限制
 
 - 只在 macOS 13.7 x86_64 + Xcode 15.2 + Rust 1.100.1 上实际构建、链接、渲染验证；gpui-kit 上游文档的基线更高，因此版本被精确固定（`gpui-kit = "=0.11.0"`，其依赖 `gpui-pre = 0.3.14`）。升级前请先跑一遍离屏截图和 `--check`。
-- P1 的托管内核默认使用 9090/7890，和现有 meow-headless 互斥。安装前会检查端口；选择“接管”会停用 `local.meow.headless` 和 `local.meow.subscription`，但不会删除旧文件。
-- P1 还没有完整的订阅/规则设置 UI；自定义 DIRECT 规则写入 `settings.json` 的 `custom_direct_rules`，订阅地址在服务面板里管理。
+- 当前托管内核默认使用 9090/7890，和现有 meow-headless 互斥。安装前会检查端口；选择“接管”会停用 `local.meow.headless` 和 `local.meow.subscription`，卸载内置内核时会尝试恢复旧 label。
+- 服务面板支持自定义 DIRECT 规则、立即更新/更换订阅、内核升级和日志；端口、系统代理和 TUN 开关尚未提供 UI。
 - `meowctl` 和服务目前是 ad-hoc 签名；公开分发前需要 Developer ID、公证，以及 Apple Silicon 的 arm64 core。
 - 额度来自订阅信息节点，可能最多滞后一个订阅更新周期（本机为每天一次）；没有 total/已用字段时不会伪造进度条。无法解析的额度文本（例如“不限”）会原样显示。
 - 当前 meow-headless 使用内联节点。若未来配置 `proxy-providers`，provider 成员会以无延迟的占位行保留并可切换；provider 的 `subscriptionInfo` 额度暂未接入，额度仍以订阅信息节点为准。
