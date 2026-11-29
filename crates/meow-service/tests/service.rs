@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use meow_service::{
-    AppSettings, BundlePaths, ConnectionMode, InstallRequest, InstalledManifest, ServiceController,
-    ServicePaths, ServiceState, install, uninstall, upgrade,
+    AppSettings, BundlePaths, InstallRequest, InstalledManifest, ServiceController, ServicePaths,
+    ServiceState, install, uninstall, upgrade,
 };
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -68,17 +68,15 @@ fn settings_round_trip_uses_private_permissions() {
     let dir = temp_dir("settings");
     let path = dir.join("settings.json");
     let settings = AppSettings {
-        mode: ConnectionMode::Managed,
-        external_api_url: "http://127.0.0.1:19090".to_string(),
-        external_secret: Some("secret".to_string()),
         custom_direct_rules: vec!["DOMAIN-SUFFIX,example.test,DIRECT".to_string()],
     };
     settings.save_to(&path).unwrap();
 
     let loaded = AppSettings::load_from(&path).unwrap();
-    assert_eq!(loaded.mode, ConnectionMode::Managed);
-    assert_eq!(loaded.external_api_url, "http://127.0.0.1:19090");
-    assert_eq!(loaded.external_secret.as_deref(), Some("secret"));
+    assert_eq!(
+        loaded.custom_direct_rules,
+        vec!["DOMAIN-SUFFIX,example.test,DIRECT"]
+    );
     assert_eq!(
         std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o600
@@ -94,7 +92,6 @@ fn install_request_json_fills_defaults() {
     assert_eq!(request.api_port, 9090);
     assert_eq!(request.mixed_port, 7890);
     assert_eq!(request.log_level, "warning");
-    assert!(!request.takeover_headless);
 }
 
 #[test]
@@ -172,14 +169,12 @@ fn prefix_install_writes_config_plists_and_manifest() {
 }
 
 #[test]
-fn status_reports_old_headless_when_present() {
+fn status_reports_not_installed_for_an_empty_prefix() {
     let dir = temp_dir("status");
     let paths = ServicePaths::with_prefix(&dir);
-    std::fs::create_dir_all(&paths.plist_dir).unwrap();
-    std::fs::write(paths.old_headless_plist_path(), b"plist").unwrap();
 
     let controller = ServiceController::new(paths.clone(), None);
-    assert_eq!(controller.status(None), ServiceState::OldHeadlessInstalled);
+    assert_eq!(controller.status(None), ServiceState::NotInstalled);
     assert!(!controller.managed_installed());
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -205,17 +200,7 @@ fn upgrade_preserves_config_and_records_new_core_version() {
     let manifest: InstalledManifest =
         serde_json::from_str(&std::fs::read_to_string(paths.manifest_path()).unwrap()).unwrap();
     assert_eq!(manifest.core_version.as_deref(), Some("0.31.0"));
-    assert!(!manifest.took_over_headless);
 
     uninstall(&paths, true, true).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn old_manifest_without_takeover_field_defaults_false() {
-    let manifest: InstalledManifest = serde_json::from_str(
-        r#"{"app_version":"0.1.0","core_version":"0.30.0","installed_at_unix":1,"api_port":9090,"mixed_port":7890}"#,
-    )
-    .unwrap();
-    assert!(!manifest.took_over_headless);
 }

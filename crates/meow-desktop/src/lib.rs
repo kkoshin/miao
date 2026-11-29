@@ -1,4 +1,4 @@
-//! meow-desktop: a Zed-flavoured GPUI viewer for meow-headless.
+//! meow-desktop: a Zed-flavoured macOS proxy client with a built-in meow core.
 //!
 //! The library target exists so the offscreen `snapshot` example can render the
 //! real application view without duplicating it.

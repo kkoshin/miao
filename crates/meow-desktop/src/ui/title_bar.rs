@@ -50,8 +50,8 @@ impl MeowApp {
                             .ghost()
                             .small()
                             .icon(IconName::Settings)
-                            .tooltip("内核服务")
-                            .accessibility_label("内核服务")
+                            .tooltip("设置")
+                            .accessibility_label("设置")
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.toggle_setup(cx);
                             })),

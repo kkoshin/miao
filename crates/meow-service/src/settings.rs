@@ -1,4 +1,4 @@
-//! Persisted user preferences (connection mode and external API endpoint).
+//! Persisted user preferences.
 
 use std::path::Path;
 
@@ -11,31 +11,17 @@ use crate::paths::user_settings_path;
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionMode {
     #[default]
-    Auto,
-    External,
     Managed,
+    /// Developer/debug mode used by `--api-url`; not exposed in the app UI.
+    External,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
-    pub mode: ConnectionMode,
-    pub external_api_url: String,
-    pub external_secret: Option<String>,
     /// Rules such as `DOMAIN-SUFFIX,example.test,DIRECT` that are prepended to
     /// every generated config. Kept out of code so personal rules stay local.
     pub custom_direct_rules: Vec<String>,
-}
-
-impl Default for AppSettings {
-    fn default() -> Self {
-        Self {
-            mode: ConnectionMode::Auto,
-            external_api_url: "http://127.0.0.1:9090".to_string(),
-            external_secret: None,
-            custom_direct_rules: Vec::new(),
-        }
-    }
 }
 
 impl AppSettings {

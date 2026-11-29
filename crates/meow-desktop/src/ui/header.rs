@@ -16,7 +16,7 @@ impl MeowApp {
         if self.show_setup {
             return self.render_service_panel(cx);
         }
-        if self.model.snapshot.is_none() {
+        if self.requires_setup() || self.model.snapshot.is_none() {
             return self.render_onboarding(cx);
         }
 

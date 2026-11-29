@@ -1,5 +1,6 @@
 /target
 /dist
+/vendor/core/
 **/*.rs.bk
 .DS_Store
 /snapshot*.png

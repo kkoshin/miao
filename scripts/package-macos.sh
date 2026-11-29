@@ -9,9 +9,14 @@ cd "$ROOT"
 cargo build --release --locked -p meow-desktop
 cargo build --release --locked -p meow-service --bin meowctl
 
-CORE_DIR="$ROOT/target/dev-core"
-if [ ! -x "$CORE_DIR/meow" ] || [ ! -f "$CORE_DIR/Country.mmdb" ]; then
-  echo "缺少 $CORE_DIR；先运行 ./scripts/fetch-core.sh" >&2
+if [ -n "${MEOW_CORE_DIR:-}" ]; then
+  CORE_DIR="$MEOW_CORE_DIR"
+elif [ -x "$ROOT/vendor/core/meow" ] && [ -f "$ROOT/vendor/core/Country.mmdb" ]; then
+  CORE_DIR="$ROOT/vendor/core"
+elif [ -x "$ROOT/target/dev-core/meow" ] && [ -f "$ROOT/target/dev-core/Country.mmdb" ]; then
+  CORE_DIR="$ROOT/target/dev-core"
+else
+  echo "缺少 core 资源：设置 MEOW_CORE_DIR、准备 vendor/core，或先运行 ./scripts/fetch-core.sh" >&2
   exit 1
 fi
 

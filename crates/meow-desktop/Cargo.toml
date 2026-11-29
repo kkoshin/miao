@@ -1,6 +1,6 @@
 [package]
 name = "meow-desktop"
-description = "A Zed-flavoured desktop viewer for meow-headless."
+description = "A Zed-flavoured macOS proxy client with a built-in meow core."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

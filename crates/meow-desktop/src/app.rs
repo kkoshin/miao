@@ -50,8 +50,6 @@ pub struct MeowApp {
     pub(crate) external_secret: Option<String>,
     pub(crate) show_setup: bool,
     pub(crate) subscription_input: Entity<InputState>,
-    pub(crate) api_input: Entity<InputState>,
-    pub(crate) secret_input: Entity<InputState>,
     pub(crate) direct_rule_input: Entity<InputState>,
     pub(crate) last_update: Option<SubscriptionStatus>,
     pub(crate) bundled_core_version: Option<String>,
@@ -112,20 +110,6 @@ impl MeowApp {
 
         let subscription_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://… 订阅地址"));
-        let api_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("http://127.0.0.1:9090"));
-        api_input.update(cx, |state, cx| {
-            state.set_value(&bootstrap.external_url, window, cx);
-        });
-
-        let secret_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("API Secret（可选）"));
-        let initial_secret = bootstrap.settings.external_secret.clone();
-        if let Some(secret) = initial_secret.as_deref() {
-            secret_input.update(cx, |state, cx| {
-                state.set_value(secret, window, cx);
-            });
-        }
 
         let direct_rule_input = cx
             .new(|cx| InputState::new(window, cx).placeholder("DOMAIN-SUFFIX,example.test,DIRECT"));
@@ -171,8 +155,6 @@ impl MeowApp {
             external_secret: bootstrap.external_secret,
             show_setup: false,
             subscription_input,
-            api_input,
-            secret_input,
             direct_rule_input,
             last_update: None,
             bundled_core_version,
@@ -259,6 +241,7 @@ impl MeowApp {
         let service = self.service.clone();
         let external_url = self.external_url.clone();
         let external_secret = self.external_secret.clone();
+        let check_external = self.mode == ConnectionMode::External;
 
         self.status_task = cx.spawn(async move |this, cx| {
             loop {
@@ -268,8 +251,16 @@ impl MeowApp {
                 let paths = service.paths.clone();
                 let (state, last_update) = cx
                     .background_spawn(async move {
-                        let state =
-                            service.status(Some((&external_url, external_secret.as_deref())));
+                        let external = if check_external {
+                            Some((external_url, external_secret))
+                        } else {
+                            None
+                        };
+                        let state = service.status(
+                            external
+                                .as_ref()
+                                .map(|(url, secret)| (url.as_str(), secret.as_deref())),
+                        );
                         let last_update = SubscriptionStatus::read(&paths.last_update_path());
                         (state, last_update)
                     })
@@ -317,12 +308,7 @@ impl MeowApp {
         cx.notify();
     }
 
-    pub(crate) fn install_managed(
-        &mut self,
-        takeover: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn install_managed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.setup_busy {
             return;
         }
@@ -330,7 +316,7 @@ impl MeowApp {
         let subscription = self.subscription_input.read(cx).value().trim().to_string();
         if subscription.is_empty() {
             window.push_notification(
-                Notification::error("请先填写订阅地址").title("无法安装"),
+                Notification::error("请先填写订阅地址").title("无法开启代理"),
                 cx,
             );
             return;
@@ -338,8 +324,7 @@ impl MeowApp {
 
         let Some(bundle) = self.service.bundle.clone() else {
             window.push_notification(
-                Notification::error("找不到内置内核资源；开发环境先运行 make dev-core")
-                    .title("无法安装"),
+                Notification::error("App 缺少内置内核资源，请重新安装 App").title("无法开启代理"),
                 cx,
             );
             return;
@@ -348,7 +333,6 @@ impl MeowApp {
         let request = InstallRequest {
             subscription_url: Some(subscription),
             direct_rules: self.settings.custom_direct_rules.clone(),
-            takeover_headless: takeover,
             ..InstallRequest::default()
         };
         let request_path = match write_install_request(&request) {
@@ -382,16 +366,13 @@ impl MeowApp {
                 this.setup_busy = false;
                 match result {
                     Ok(_) => {
-                        this.settings.mode = ConnectionMode::Managed;
-                        let _ = this.settings.save();
                         this.show_setup = false;
                         this.setup_error = None;
                         match MeowClient::new(this.service.managed_api_url()) {
                             Ok(client) => {
                                 this.switch_client(Arc::new(client), ConnectionMode::Managed, cx);
                                 window.push_notification(
-                                    Notification::success("内置内核已安装，正在连接")
-                                        .title("服务就绪"),
+                                    Notification::success("代理已开启，正在连接").title("已就绪"),
                                     cx,
                                 );
                             }
@@ -409,57 +390,13 @@ impl MeowApp {
                         let message = short_error(&error.to_string());
                         this.setup_error = Some(message.clone());
                         window
-                            .push_notification(Notification::error(message).title("安装失败"), cx);
+                            .push_notification(Notification::error(message).title("开启失败"), cx);
                         this.start_status_polling(cx);
                     }
                 }
                 cx.notify();
             });
         }));
-    }
-
-    pub(crate) fn use_external(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let value = self.api_input.read(cx).value().trim().to_string();
-        let url = if value.is_empty() {
-            self.settings.external_api_url.clone()
-        } else {
-            value
-        };
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            window.push_notification(
-                Notification::error("API 地址需要以 http:// 或 https:// 开头").title("无法连接"),
-                cx,
-            );
-            return;
-        }
-
-        let secret = self.secret_input.read(cx).value().trim().to_string();
-        self.settings.external_secret = if secret.is_empty() {
-            None
-        } else {
-            Some(secret)
-        };
-
-        let client = match MeowClient::new(url.clone()) {
-            Ok(client) => Arc::new(client.with_secret(self.settings.external_secret.clone())),
-            Err(error) => {
-                window.push_notification(
-                    Notification::error(short_error(&error.to_string())).title("无法连接"),
-                    cx,
-                );
-                return;
-            }
-        };
-
-        self.settings.mode = ConnectionMode::External;
-        self.settings.external_api_url = url.clone();
-        let _ = self.settings.save();
-        self.external_url = url;
-        self.external_secret = self.settings.external_secret.clone();
-        self.setup_error = None;
-        self.show_setup = false;
-        self.switch_client(client, ConnectionMode::External, cx);
-        window.push_notification(Notification::success("已切换到外部服务"), cx);
     }
 
     pub(crate) fn uninstall_managed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -488,24 +425,14 @@ impl MeowApp {
                 this.setup_busy = false;
                 match result {
                     Ok(_) => {
-                        this.settings.mode = ConnectionMode::External;
-                        let _ = this.settings.save();
-                        this.external_url = this.settings.external_api_url.clone();
-                        this.external_secret = this.settings.external_secret.clone();
-                        if let Ok(client) = MeowClient::new(this.external_url.clone()) {
-                            this.switch_client(
-                                Arc::new(client.with_secret(this.external_secret.clone())),
-                                ConnectionMode::External,
-                                cx,
-                            );
+                        let url = this.service.managed_api_url();
+                        if let Ok(client) = MeowClient::new(url) {
+                            this.switch_client(Arc::new(client), ConnectionMode::Managed, cx);
                         }
                         this.service_state = ServiceState::NotInstalled;
                         this.show_setup = true;
                         window.push_notification(
-                            Notification::success(
-                                "内置内核已卸载；如曾接管旧 headless，已尝试恢复",
-                            )
-                            .title("服务已停止"),
+                            Notification::success("代理已关闭").title("已关闭"),
                             cx,
                         );
                     }
@@ -513,7 +440,7 @@ impl MeowApp {
                         let message = short_error(&error.to_string());
                         this.setup_error = Some(message.clone());
                         window
-                            .push_notification(Notification::error(message).title("卸载失败"), cx);
+                            .push_notification(Notification::error(message).title("关闭失败"), cx);
                     }
                 }
                 cx.notify();
@@ -581,6 +508,10 @@ impl MeowApp {
             Some(manifest) => manifest.core_version.as_deref() != Some(bundled),
             None => false,
         }
+    }
+
+    pub(crate) fn requires_setup(&self) -> bool {
+        self.mode == ConnectionMode::Managed && !self.service.managed_installed()
     }
 
     pub(crate) fn add_direct_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -821,33 +752,31 @@ impl MeowApp {
 
     pub(crate) fn mode_label(&self) -> &'static str {
         match self.mode {
-            ConnectionMode::Managed => "内置内核",
-            ConnectionMode::External => "外部服务",
-            ConnectionMode::Auto => "自动",
+            ConnectionMode::Managed => "代理",
+            ConnectionMode::External => "外部",
         }
     }
 
     pub(crate) fn service_summary(&self) -> String {
         match &self.service_state {
-            ServiceState::Checking => "正在检查内核服务…".to_string(),
+            ServiceState::Checking => "正在检查…".to_string(),
             ServiceState::External { url, version } => format!(
-                "已连接外部服务 {url}{}",
+                "外部服务 {url}{}",
                 version
                     .as_deref()
                     .map(|version| format!(" · {version}"))
                     .unwrap_or_default()
             ),
             ServiceState::ManagedRunning { version, .. } => format!(
-                "内置内核运行中{}",
+                "代理已开启{}",
                 version
                     .as_deref()
                     .map(|version| format!(" · {version}"))
                     .unwrap_or_default()
             ),
-            ServiceState::ManagedStopped { .. } => "内置内核已安装，但当前未运行".to_string(),
-            ServiceState::NotInstalled => "未检测到 meow 内核".to_string(),
-            ServiceState::OldHeadlessInstalled => "检测到旧 meow-headless 服务".to_string(),
-            ServiceState::Failed { message } => format!("服务检查失败：{message}"),
+            ServiceState::ManagedStopped { .. } => "代理未开启".to_string(),
+            ServiceState::NotInstalled => "尚未开启代理".to_string(),
+            ServiceState::Failed { message } => format!("检查失败：{message}"),
         }
     }
 
@@ -1183,11 +1112,8 @@ impl MeowApp {
             "连接中断"
         } else if self.fetching {
             "连接中"
-        } else if matches!(
-            self.service_state,
-            ServiceState::NotInstalled | ServiceState::OldHeadlessInstalled
-        ) {
-            "未配置内核"
+        } else if matches!(self.service_state, ServiceState::NotInstalled) {
+            "未开启"
         } else {
             "未连接"
         }

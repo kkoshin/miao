@@ -1,8 +1,8 @@
 # meow desktop
 
-`meow desktop` 是 [meow-headless](../meow-headless) 的桌面查看器：用 Rust + [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) 写成，界面组件复用 [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit)，配色和排版尽量贴近 Zed 的 One Dark。
+`meow desktop` 是 macOS 上的代理客户端：用 Rust + [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) 写成，界面组件复用 [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit)，配色和排版尽量贴近 Zed 的 One Dark。它自带 meow 内核和订阅更新，**首次打开只需要一个订阅地址**：点“开启代理”后默认以 TUN 接管系统流量，之后可以切换节点、查看延迟和额度。
 
-默认通过 meow-headless 的本地 REST API 通信，不修改旧 meow-headless 的文件。P1 增加了可选的内置内核：只有用户显式安装或接管时，才会安装自己的 root LaunchDaemon；接管会停用旧的 `local.meow.headless` 和订阅任务，但保留其文件。
+不需要预先安装其他代理软件、内核或命令行工具。
 
 ![meow desktop 截图](docs/screenshot.png)
 
@@ -12,6 +12,7 @@
 
 ## 功能
 
+- 首次打开输入订阅地址，点“开启代理”即可；默认 TUN，无需额外安装。
 - 浏览所有代理组和节点，按区域自动组、分流规则分组展示。
 - 在 Selector 组（默认 `节点选择`）里手动切换节点或区域自动组；切换后立即刷新界面。
 - 展示订阅额度：剩余流量、套餐到期时间（来自订阅中的 `剩余流量：…` / `套餐到期：…` 信息节点）。
@@ -19,35 +20,53 @@
 - 节点搜索、实时延迟、组内延迟测试（仅 Selector 组）。
 - 展示本次运行的下行/上行实时速率与会话总量（来自 `/connections`）。
 - 连接中断时保留上次快照并显示离线横幅，自动重连。
-- 内置 Zed 风格的暗色主题；支持用 `MEOW_API_URL` / `--api-url` 连接其他端口。
-- 可选内置内核（P1）：内置 meow 0.30、订阅更新与 TUN，不再依赖外部 meow-headless。
+- 内置 Zed 风格的暗色主题；支持自定义 DIRECT 规则、更新/更换订阅、关闭代理。
 
 自动组（URLTest/Fallback/LoadBalance）由 meow 内核负责选路，界面按只读处理：查看它们的当前节点和延迟，但不会在组内手动固定节点。这样可以避免“组测速清除 URLTest 手动固定”的副作用，也不会在不知情的情况下改变自动选路。
 
 ## 快速开始
 
-要求 macOS 13+ 和完整 Xcode 15.2+（GPUI 构建需要 `xcrun metal`，仅安装 Command Line Tools 不够）；Rust 工具链已在 `rust-toolchain.toml` 固定为 `1.100.1`（gpui-kit 0.11 的依赖需要较新的 std）。
+### 直接使用 .app
 
 ```bash
-cd meow-desktop
+./scripts/package-macos.sh
+open dist/meow-desktop.app
+```
+
+首次打开：
+
+1. 粘贴订阅地址。
+2. 点“开启代理”，输入一次 Mac 管理员密码。
+3. 代理默认以 TUN 接管系统流量；之后直接在界面里切换节点。
+
+订阅每 24 小时自动更新。齿轮设置里可以更新/更换订阅、添加自定义 DIRECT 规则、更新版本、打开日志或关闭代理。
+
+要求 macOS 13+ 和完整 Xcode 15.2+（GPUI 构建需要 `xcrun metal`，仅安装 Command Line Tools 不够）；Rust 工具链已在 `rust-toolchain.toml` 固定为 `1.100.1`。
+
+### 从源码运行
+
+```bash
+make dev-core   # 准备 meow/Country.mmdb 到 target/dev-core
 cargo run
 ```
 
+`make dev-core` 优先从 `MEOW_CORE_DIR` 或 `vendor/core/` 取 core；打包后的 App 自带 core，不依赖这些目录。
+
 首次构建会编译 GPUI 依赖，Intel Mac 上大约需要 10–20 分钟；之后是增量构建。
 
-也可以先不开窗口，只检查 API/额度/当前出口：
+只检查状态、不打开窗口：
 
 ```bash
 cargo run -- --check
 ```
 
 ```text
-连接     外部服务
-服务     外部服务 http://127.0.0.1:9090 · v0.30.0
+连接     代理
+服务     代理已开启 · v0.30.0
 API      http://127.0.0.1:9090
 运行目录 /Library/Application Support/meow-desktop
 TUN      已启用
-订阅     尚无更新记录
+订阅     2026-11-29 21:00（成功 · 无变化）
 版本     v0.30.0
 内核模式 rule
 代理组   13
@@ -61,61 +80,39 @@ TUN      已启用
 ### 选项
 
 ```text
---api-url <URL>   meow API 地址（默认 http://127.0.0.1:9090）
---secret <SECRET> 可选的 API Bearer token
+--api-url <URL>   仅开发/调试：连接外部 meow API
+--secret <SECRET> 仅开发/调试：外部 API Bearer token
 --check           只读取并打印状态，不打开窗口
 -h, --help        帮助
 ```
 
-环境变量 `MEOW_API_URL`、`MEOW_API_SECRET` 与命令行参数等价。日志级别可用 `RUST_LOG` 调整，默认 `warn,meow_desktop=info`。
+环境变量 `MEOW_API_URL`、`MEOW_API_SECRET` 仅用于开发/调试。日志级别可用 `RUST_LOG` 调整，默认 `warn,meow_desktop=info`。
 
-### macOS .app
+### 设置
 
-```bash
-./scripts/package-macos.sh
-open dist/meow-desktop.app
-```
+齿轮按钮里可以：
 
-### 托管内核
+- 更新订阅、更换订阅地址
+- 添加/删除自定义 DIRECT 规则并应用
+- 查看版本、更新内核
+- 打开日志目录
+- 关闭代理（卸载后台服务）
 
-默认行为不变：如果 9090 已有 meow API（例如正在运行的 meow-headless），App 直接使用它。要试内置内核：
-
-```bash
-make dev-core      # 从 ../meow-headless 复制 meow/Country.mmdb，并构建 meowctl 到 target/dev-core
-cargo run          # BundlePaths 自动发现 target/dev-core
-```
-
-- 没有可用服务时，内容区显示 onboarding：填订阅地址安装内置内核，或连接已有服务。
-- 标题栏齿轮打开“内核服务”面板：安装/启动/卸载内置内核、切换外部 API、查看状态。
-- 内置内核使用 root LaunchDaemon `local.meow.desktop`，首次安装需要管理员授权。检测到旧 `local.meow.headless` 时可选“接管”，会先停用旧 headless 和它的订阅任务（保留文件）；卸载内置内核时会尝试恢复旧 label。
-- 订阅由 `local.meow.desktop.subscription` 每 24 小时调用 `meowctl update`：下载、生成、`meow -t` 校验、热加载，再写回 root 配置。
-- 服务面板还支持：
-  - 自定义 DIRECT 规则（保存后读取已保存的订阅地址并热加载）
-  - 立即更新订阅、更换订阅地址
-  - App 内置内核版本比已安装新时显示“可更新”，一键升级
-  - 打开日志目录
-- 诊断：
-
-```bash
-target/dev-core/meowctl status
-target/dev-core/meowctl status --json
-target/dev-core/meowctl upgrade --skip-launchctl --prefix /tmp/meow-test
-```
-
-端口、系统代理/TUN 开关还没有 UI；签名、公证和 arm64 见已知限制。macOS 打包脚本会把 `meow`、`Country.mmdb`、`meowctl` 放进 `Contents/Resources/core/`。
+端口、系统代理/TUN 开关暂时没有 UI。
 
 ## 项目结构
 
 ```text
 meow-desktop/
-├── Cargo.toml                  # 两 crate workspace，默认构建桌面端
+├── Cargo.toml                  # 三 crate workspace，默认构建桌面端
 ├── rust-toolchain.toml         # 1.100.1
 ├── assets/icons/AppIcon.icns  # macOS 应用图标（打包时写入 Contents/Resources）
 ├── assets/themes/meow-zed.json # 内嵌的 Zed One Dark 主题
 ├── docs/screenshot.png         # 离屏渲染生成的截图
 ├── packaging/Info.plist
 ├── scripts/package-macos.sh
-├── scripts/fetch-core.sh       # 开发环境 staging：target/dev-core
+├── scripts/fetch-core.sh       # 准备 target/dev-core
+├── scripts/vendor-core.sh      # 保存构建用 core/mmdb 到 vendor/core
 └── crates/
     ├── meow-core/              # 无 GPUI 依赖：API、模型、额度解析、纯状态机
     │   ├── src/{api,error,model,quota,state}.rs
@@ -133,12 +130,12 @@ meow-desktop/
         └── src/ui/             # TitleBar、Sidebar、Header、List、StatusBar
 ```
 
-`meow-service` 目前处于 P0：只包含配置生成和 `meowctl build-config/validate`，尚未接入桌面 UI 或 LaunchDaemon。
+`meow-service` 负责配置生成、安装、订阅更新和服务状态；桌面只通过本地 REST API 读取内核数据。
 
 ### 数据流
 
 ```text
-meow core (内置 LaunchDaemon 或外部 meow-headless, 127.0.0.1:9090)
+meow core (内置 root LaunchDaemon, 127.0.0.1:9090)
       │ GET /proxies /version /configs /connections
       ▼
 meow-core::MeowClient          ← 同步 ureq，只在 GPUI 后台线程调用
@@ -182,7 +179,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p meow-service --bin meowctl -- \
   build-config <subscription.yaml> /tmp/config.yaml
 cargo run -p meow-service --bin meowctl -- \
-  validate --core ../meow-headless/meow --run-dir ../meow-headless --config /tmp/config.yaml
+  validate --core target/dev-core/meow --run-dir target/dev-core --config /tmp/config.yaml
 ```
 
 ### 离屏截图
@@ -197,11 +194,12 @@ cargo run -p meow-desktop --features snapshot --example snapshot \
 ## 已知限制
 
 - 只在 macOS 13.7 x86_64 + Xcode 15.2 + Rust 1.100.1 上实际构建、链接、渲染验证；gpui-kit 上游文档的基线更高，因此版本被精确固定（`gpui-kit = "=0.11.0"`，其依赖 `gpui-pre = 0.3.14`）。升级前请先跑一遍离屏截图和 `--check`。
-- 当前托管内核默认使用 9090/7890，和现有 meow-headless 互斥。安装前会检查端口；选择“接管”会停用 `local.meow.headless` 和 `local.meow.subscription`，卸载内置内核时会尝试恢复旧 label。
-- 服务面板支持自定义 DIRECT 规则、立即更新/更换订阅、内核升级和日志；端口、系统代理和 TUN 开关尚未提供 UI。
+- 代理默认使用 9090/7890；开启前会检查端口，被其他程序占用时会给出提示。
+- 设置支持自定义 DIRECT 规则、更新/更换订阅、版本更新和日志；端口、系统代理和 TUN 开关尚未提供 UI。
 - `meowctl` 和服务目前是 ad-hoc 签名；公开分发前需要 Developer ID、公证，以及 Apple Silicon 的 arm64 core。
+- 构建 staging 使用 `MEOW_CORE_DIR` 或 `vendor/core/`；公开发布前应改为从固定版本的 meow-rs 发布包/源码获取并校验。
 - 额度来自订阅信息节点，可能最多滞后一个订阅更新周期（本机为每天一次）；没有 total/已用字段时不会伪造进度条。无法解析的额度文本（例如“不限”）会原样显示。
-- 当前 meow-headless 使用内联节点。若未来配置 `proxy-providers`，provider 成员会以无延迟的占位行保留并可切换；provider 的 `subscriptionInfo` 额度暂未接入，额度仍以订阅信息节点为准。
+- 订阅使用内联节点。若未来配置 `proxy-providers`，provider 成员会以无延迟的占位行保留并可切换；provider 的 `subscriptionInfo` 额度暂未接入，额度仍以订阅信息节点为准。
 - 自动组不提供手动固定/恢复自动按钮；这是有意的只读边界。
 - 键盘：`Tab` 可聚焦节点列表，`↑`/`↓` 选择，`Enter` 切换；代理组侧边栏目前以鼠标点击为主。
 - 不展示 `/connections` 的目标地址、`/traffic/ledger` 的浏览记录或 `/api/subscriptions` 的订阅 URL。

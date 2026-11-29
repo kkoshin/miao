@@ -53,7 +53,7 @@ impl MeowApp {
                                 this.toggle_setup(cx);
                             })),
                     )
-                    .child(div().text_lg().font_semibold().child("内核服务"))
+                    .child(div().text_lg().font_semibold().child("设置"))
                     .child(Tag::secondary().outline().small().child(self.mode_label())),
             )
             .child(
@@ -71,15 +71,18 @@ impl MeowApp {
         let theme = cx.theme();
         let state = &self.service_state;
         let managed_installed = self.service.managed_installed();
-        let old_headless = self.service.old_headless_installed();
         let error = self
             .setup_error
             .clone()
-            .or_else(|| self.model.last_error.clone());
+            .or_else(|| match self.service_state {
+                ServiceState::ManagedRunning { .. } | ServiceState::External { .. } => {
+                    self.model.last_error.clone()
+                }
+                _ => None,
+            });
         let installed_version = self
             .installed_manifest()
             .and_then(|manifest| manifest.core_version.clone());
-        let bundled_version = self.bundled_core_version.clone();
         let update_available = self.core_update_available();
         let rules = self.settings.custom_direct_rules.clone();
         let last_update_text = match &self.last_update {
@@ -145,27 +148,16 @@ impl MeowApp {
         }
 
         let (icon, title, tone) = match state {
-            ServiceState::Checking => (
-                IconName::HardDrive,
-                "正在检查内核服务",
-                theme.muted_foreground,
-            ),
-            ServiceState::External { .. } => (IconName::Network, "已连接外部服务", theme.success),
+            ServiceState::Checking => (IconName::HardDrive, "正在检查", theme.muted_foreground),
+            ServiceState::External { .. } => (IconName::Network, "外部服务", theme.success),
             ServiceState::ManagedRunning { .. } => {
-                (IconName::HardDrive, "内置内核运行中", theme.success)
+                (IconName::HardDrive, "代理已开启", theme.success)
             }
             ServiceState::ManagedStopped { .. } => {
-                (IconName::TriangleAlert, "内置内核未运行", theme.warning)
+                (IconName::TriangleAlert, "代理未开启", theme.warning)
             }
-            ServiceState::NotInstalled => {
-                (IconName::HardDrive, "未检测到 meow 内核", theme.warning)
-            }
-            ServiceState::OldHeadlessInstalled => (
-                IconName::TriangleAlert,
-                "检测到旧 meow-headless",
-                theme.warning,
-            ),
-            ServiceState::Failed { .. } => (IconName::TriangleAlert, "服务检查失败", theme.danger),
+            ServiceState::NotInstalled => (IconName::HardDrive, "开始使用", theme.warning),
+            ServiceState::Failed { .. } => (IconName::TriangleAlert, "检查失败", theme.danger),
         };
 
         v_flex()
@@ -210,61 +202,42 @@ impl MeowApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("正在等待管理员授权或服务操作…"),
+                                .child("正在等待管理员授权或处理…"),
                         ),
                 )
             })
-            .when(
-                matches!(state, ServiceState::NotInstalled | ServiceState::OldHeadlessInstalled)
-                    || !managed_installed,
-                |this| {
-                    this.child(
-                        v_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(theme.muted_foreground)
-                                    .child("安装内置内核"),
-                            )
-                            .child(Input::new(&self.subscription_input).h(px(34.)))
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        Button::new("install-managed")
-                                            .primary()
-                                            .small()
-                                            .label("安装内置内核")
-                                            .loading(self.setup_busy)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.install_managed(false, window, cx);
-                                            })),
-                                    )
-                                    .when(old_headless, |this| {
-                                        this.child(
-                                            Button::new("takeover-install")
-                                                .outline()
-                                                .small()
-                                                .label("接管旧 headless 并安装")
-                                                .loading(self.setup_busy)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.install_managed(true, window, cx);
-                                                })),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground.opacity(0.75))
-                                    .child("首次安装需要管理员授权，会安装 root LaunchDaemon 并启用 TUN；接管会先停止旧 meow-headless。"),
+            .when(!managed_installed, |this| {
+                this.child(
+                    v_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(theme.muted_foreground)
+                                .child("订阅地址"),
+                        )
+                        .child(Input::new(&self.subscription_input).h(px(34.)))
+                        .child(
+                            h_flex().gap_2().items_center().child(
+                                Button::new("install-managed")
+                                    .primary()
+                                    .small()
+                                    .label("开启代理")
+                                    .loading(self.setup_busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.install_managed(window, cx);
+                                    })),
                             ),
-                    )
-                },
-            )
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground.opacity(0.75))
+                                .child("首次开启需要输入一次 Mac 管理员密码；默认开启全局代理。"),
+                        ),
+                )
+            })
             .when(managed_installed, |this| {
                 this.child(
                     v_flex()
@@ -274,7 +247,7 @@ impl MeowApp {
                                 .text_xs()
                                 .font_medium()
                                 .text_color(theme.muted_foreground)
-                                .child("内置内核"),
+                                .child("代理"),
                         )
                         .child(
                             h_flex()
@@ -286,9 +259,8 @@ impl MeowApp {
                                         .font_family(theme.mono_font_family.clone())
                                         .text_color(theme.muted_foreground)
                                         .child(format!(
-                                            "内核 {} · 内置资源 {}",
+                                            "版本 {}",
                                             installed_version.as_deref().unwrap_or("未知"),
-                                            bundled_version.as_deref().unwrap_or("未知"),
                                         )),
                                 )
                                 .when(update_available, |this| {
@@ -304,7 +276,7 @@ impl MeowApp {
                                         .outline()
                                         .small()
                                         .icon(IconName::RefreshCw)
-                                        .label("启动 / 重启")
+                                        .label("重新开启")
                                         .loading(self.setup_busy)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.start_managed(window, cx);
@@ -315,7 +287,7 @@ impl MeowApp {
                                         Button::new("upgrade-managed")
                                             .primary()
                                             .small()
-                                            .label("更新内核")
+                                            .label("更新版本")
                                             .loading(self.setup_busy)
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.upgrade_managed(window, cx);
@@ -326,7 +298,7 @@ impl MeowApp {
                                     Button::new("update-subscription")
                                         .outline()
                                         .small()
-                                        .label("立即更新订阅")
+                                        .label("更新订阅")
                                         .loading(self.setup_busy)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.update_subscription_now(window, cx);
@@ -345,7 +317,7 @@ impl MeowApp {
                                     Button::new("uninstall-managed")
                                         .ghost()
                                         .small()
-                                        .label("卸载内核")
+                                        .label("关闭代理")
                                         .loading(self.setup_busy)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.uninstall_managed(window, cx);
@@ -380,116 +352,83 @@ impl MeowApp {
                                         .label("更换")
                                         .loading(self.setup_busy)
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.install_managed(false, window, cx);
+                                            this.install_managed(window, cx);
                                         })),
                                 ),
                         ),
                 )
             })
-            .child(
-                v_flex()
-                    .gap_2()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(theme.border.opacity(0.35))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(theme.muted_foreground)
-                                    .child("自定义 DIRECT 规则"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground.opacity(0.65))
-                                    .child("前置到 rules"),
-                            ),
-                    )
-                    .child(rule_rows)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(Input::new(&self.direct_rule_input).h(px(34.))),
-                            )
-                            .child(
-                                Button::new("add-rule")
-                                    .outline()
-                                    .small()
-                                    .label("添加")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.add_direct_rule(window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                Button::new("apply-rules")
-                                    .primary()
-                                    .small()
-                                    .label("保存并应用")
-                                    .loading(self.setup_busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.apply_direct_rules(window, cx);
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground.opacity(0.75))
-                                    .child(if managed_installed {
-                                        "读取已保存的订阅地址并热加载"
-                                    } else {
-                                        "安装内置内核时生效"
-                                    }),
-                            ),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(theme.border.opacity(0.35))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(theme.muted_foreground)
-                            .child("连接已有服务"),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.api_input).h(px(34.))))
-                            .child(
-                                Button::new("use-external")
-                                    .outline()
-                                    .small()
-                                    .label("连接")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.use_external(window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(Input::new(&self.secret_input).h(px(34.)))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground.opacity(0.75))
-                            .child("保留现有 meow-headless 或其他兼容 meow API 的服务，不安装内置内核。"),
-                    ),
-            )
+            .when(managed_installed, |this| {
+                this.child(
+                    v_flex()
+                        .gap_2()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(theme.border.opacity(0.35))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(theme.muted_foreground)
+                                        .child("自定义 DIRECT 规则"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground.opacity(0.65))
+                                        .child("前置到 rules"),
+                                ),
+                        )
+                        .child(rule_rows)
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(Input::new(&self.direct_rule_input).h(px(34.))),
+                                )
+                                .child(
+                                    Button::new("add-rule")
+                                        .outline()
+                                        .small()
+                                        .label("添加")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.add_direct_rule(window, cx);
+                                        })),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    Button::new("apply-rules")
+                                        .primary()
+                                        .small()
+                                        .label("保存并应用")
+                                        .loading(self.setup_busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.apply_direct_rules(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground.opacity(0.75))
+                                        .child(if managed_installed {
+                                            "读取已保存的订阅地址并热加载"
+                                        } else {
+                                            "开启代理时生效"
+                                        }),
+                                ),
+                        ),
+                )
+            })
             .into_any_element()
     }
 }

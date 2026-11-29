@@ -516,7 +516,6 @@ fn describe_state(state: &meow_service::ServiceState) -> String {
         ),
         ServiceState::ManagedStopped { .. } => "内置内核已安装但未运行".to_string(),
         ServiceState::NotInstalled => "未安装".to_string(),
-        ServiceState::OldHeadlessInstalled => "检测到旧 meow-headless".to_string(),
         ServiceState::Failed { message } => format!("失败：{message}"),
     }
 }
@@ -575,7 +574,7 @@ fn print_install_help() {
         "用法: meowctl install --request <json> [--dry-run] [--prefix <dir>]
 
 request JSON:
-  {{\"subscription_url\": \"https://...\", \"direct_rules\": [], \"takeover_headless\": false}}
+  {{\"subscription_url\": \"https://...\", \"direct_rules\": []}}
 
 通常由 App 通过管理员授权调用；--dry-run 只校验并打印计划。"
     );

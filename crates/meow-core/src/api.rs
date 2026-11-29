@@ -1,4 +1,4 @@
-//! Thin, synchronous client for the meow-headless (Clash-compatible) API.
+//! Thin, synchronous client for the meow core (Clash-compatible) API.
 //!
 //! The client is deliberately synchronous: the UI calls it from a GPUI
 //! background task, which keeps the UI thread free while avoiding a second

@@ -6,8 +6,6 @@ use crate::error::ServiceError;
 
 pub const MAIN_LABEL: &str = "local.meow.desktop";
 pub const SUBSCRIPTION_LABEL: &str = "local.meow.desktop.subscription";
-pub const OLD_HEADLESS_LABEL: &str = "local.meow.headless";
-pub const OLD_SUBSCRIPTION_LABEL: &str = "local.meow.subscription";
 
 pub const RUN_DIR_NAME: &str = "meow-desktop";
 
@@ -101,15 +99,6 @@ impl ServicePaths {
 
     pub fn subscription_plist_path(&self) -> PathBuf {
         self.plist_dir.join(format!("{SUBSCRIPTION_LABEL}.plist"))
-    }
-
-    pub fn old_headless_plist_path(&self) -> PathBuf {
-        self.plist_dir.join(format!("{OLD_HEADLESS_LABEL}.plist"))
-    }
-
-    pub fn old_subscription_plist_path(&self) -> PathBuf {
-        self.plist_dir
-            .join(format!("{OLD_SUBSCRIPTION_LABEL}.plist"))
     }
 }
 

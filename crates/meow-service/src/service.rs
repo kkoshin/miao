@@ -19,8 +19,6 @@ pub struct InstalledManifest {
     pub installed_at_unix: u64,
     pub api_port: u16,
     pub mixed_port: u16,
-    #[serde(default)]
-    pub took_over_headless: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -39,7 +37,6 @@ pub enum ServiceState {
         manifest: Option<InstalledManifest>,
     },
     NotInstalled,
-    OldHeadlessInstalled,
     Failed {
         message: String,
     },
@@ -80,10 +77,6 @@ impl ServiceController {
         self.paths.main_plist_path().is_file() || self.manifest().is_some()
     }
 
-    pub fn old_headless_installed(&self) -> bool {
-        self.paths.old_headless_plist_path().is_file()
-    }
-
     pub fn managed_api_port(&self) -> u16 {
         self.manifest()
             .map(|manifest| manifest.api_port)
@@ -95,8 +88,8 @@ impl ServiceController {
         format!("http://127.0.0.1:{}", self.managed_api_port())
     }
 
-    /// Probe the managed core, then the configured external endpoint, then
-    /// report whether an old meow-headless install is present.
+    /// Probe the managed core, then an optional external endpoint used only by
+    /// developer/debug CLI mode.
     pub fn status(&self, external: Option<(&str, Option<&str>)>) -> ServiceState {
         if self.managed_installed() {
             let url = self.managed_api_url();
@@ -118,10 +111,6 @@ impl ServiceController {
                 url: url.to_string(),
                 version: Some(version),
             };
-        }
-
-        if self.old_headless_installed() {
-            return ServiceState::OldHeadlessInstalled;
         }
 
         ServiceState::NotInstalled

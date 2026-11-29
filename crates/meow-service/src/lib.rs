@@ -19,8 +19,8 @@ pub use installer::{
 };
 pub use launcher::run_core;
 pub use paths::{
-    BundlePaths, MAIN_LABEL, OLD_HEADLESS_LABEL, OLD_SUBSCRIPTION_LABEL, SUBSCRIPTION_LABEL,
-    ServicePaths, user_data_dir, user_install_request_path, user_settings_path,
+    BundlePaths, MAIN_LABEL, SUBSCRIPTION_LABEL, ServicePaths, user_data_dir,
+    user_install_request_path, user_settings_path,
 };
 pub use service::{
     DEFAULT_API_PORT, InstalledManifest, ServiceController, ServiceState, core_version, is_root,

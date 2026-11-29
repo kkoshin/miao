@@ -77,41 +77,24 @@ fn build_bootstrap(
     settings: AppSettings,
     service: ServiceController,
 ) -> Result<AppBootstrap> {
-    let external_override = cli.api_url.clone();
-    let external_url = external_override.clone().unwrap_or_else(|| {
-        if settings.external_api_url.trim().is_empty() {
-            DEFAULT_API_URL.to_string()
-        } else {
-            settings.external_api_url.clone()
-        }
-    });
-
-    let mode = if external_override.is_some() {
+    let mode = if cli.api_url.is_some() {
         ConnectionMode::External
     } else {
-        match settings.mode {
-            ConnectionMode::External => ConnectionMode::External,
-            ConnectionMode::Managed => ConnectionMode::Managed,
-            ConnectionMode::Auto => {
-                if service.managed_installed() {
-                    ConnectionMode::Managed
-                } else {
-                    ConnectionMode::External
-                }
-            }
-        }
+        ConnectionMode::Managed
+    };
+    let external_url = cli
+        .api_url
+        .clone()
+        .unwrap_or_else(|| DEFAULT_API_URL.to_string());
+    let secret = if mode == ConnectionMode::External {
+        cli.secret.clone()
+    } else {
+        None
     };
 
     let url = match mode {
         ConnectionMode::Managed => service.managed_api_url(),
-        _ => external_url.clone(),
-    };
-    let secret = if mode == ConnectionMode::External {
-        cli.secret
-            .clone()
-            .or_else(|| settings.external_secret.clone())
-    } else {
-        None
+        ConnectionMode::External => external_url.clone(),
     };
 
     let client = Arc::new(
@@ -203,10 +186,15 @@ fn run_check(cli: &Cli) -> Result<()> {
     let service = ServiceController::system();
     let bootstrap = build_bootstrap(cli, settings, service)?;
 
-    let state = bootstrap.service.status(Some((
-        &bootstrap.external_url,
-        bootstrap.external_secret.as_deref(),
-    )));
+    let external = if bootstrap.mode == ConnectionMode::External {
+        Some((
+            bootstrap.external_url.as_str(),
+            bootstrap.external_secret.as_deref(),
+        ))
+    } else {
+        None
+    };
+    let state = bootstrap.service.status(external);
 
     println!("连接     {}", mode_label(bootstrap.mode));
     println!("服务     {}", describe_state(&state));
@@ -229,7 +217,16 @@ fn run_check(cli: &Cli) -> Result<()> {
             } else {
                 "成功（配置无变化）".to_string()
             };
-            println!("订阅     {}（{}）", update.checked_at_unix, text);
+            let checked = if update.checked_at_unix == 0 {
+                "—".to_string()
+            } else {
+                chrono::DateTime::<chrono::Local>::from(
+                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(update.checked_at_unix),
+                )
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+            };
+            println!("订阅     {checked}（{text}）");
         }
         None => println!("订阅     尚无更新记录"),
     }
@@ -286,9 +283,8 @@ fn run_check(cli: &Cli) -> Result<()> {
 
 fn mode_label(mode: ConnectionMode) -> &'static str {
     match mode {
-        ConnectionMode::Managed => "内置内核",
-        ConnectionMode::External => "外部服务",
-        ConnectionMode::Auto => "自动",
+        ConnectionMode::Managed => "代理",
+        ConnectionMode::External => "外部",
     }
 }
 
@@ -303,35 +299,34 @@ fn describe_state(state: &ServiceState) -> String {
                 .unwrap_or_default()
         ),
         ServiceState::ManagedRunning { version, .. } => format!(
-            "内置内核运行中{}",
+            "代理已开启{}",
             version
                 .as_deref()
                 .map(|version| format!(" · {version}"))
                 .unwrap_or_default()
         ),
-        ServiceState::ManagedStopped { .. } => "内置内核已安装但未运行".to_string(),
-        ServiceState::NotInstalled => "未安装".to_string(),
-        ServiceState::OldHeadlessInstalled => "检测到旧 meow-headless".to_string(),
+        ServiceState::ManagedStopped { .. } => "代理未开启".to_string(),
+        ServiceState::NotInstalled => "未开启".to_string(),
         ServiceState::Failed { message } => format!("失败：{message}"),
     }
 }
 
 fn print_help() {
     println!(
-        "meow desktop — meow-headless 的桌面查看器
+        "meow desktop — macOS 代理客户端
 
 用法:
   meow-desktop [选项]
 
 选项:
-  --api-url <URL>   meow API 地址 (默认 {DEFAULT_API_URL})
-  --secret <SECRET> 可选的 API Bearer token
+  --api-url <URL>   仅开发/调试：连接外部 meow API（默认 {DEFAULT_API_URL}）
+  --secret <SECRET> 仅开发/调试：外部 API Bearer token
   --check           只读取并打印状态，不打开窗口
   -h, --help        显示帮助
 
 环境变量:
-  MEOW_API_URL      同 --api-url
-  MEOW_API_SECRET   同 --secret
+  MEOW_API_URL      同 --api-url（仅开发/调试）
+  MEOW_API_SECRET   同 --secret（仅开发/调试）
   RUST_LOG          日志过滤 (默认 warn,meow_desktop=info)"
     );
 }

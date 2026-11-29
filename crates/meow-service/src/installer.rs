@@ -12,10 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::ConfigOptions;
 use crate::error::ServiceError;
-use crate::paths::{
-    BundlePaths, MAIN_LABEL, OLD_HEADLESS_LABEL, OLD_SUBSCRIPTION_LABEL, SUBSCRIPTION_LABEL,
-    ServicePaths,
-};
+use crate::paths::{BundlePaths, MAIN_LABEL, SUBSCRIPTION_LABEL, ServicePaths};
 use crate::service::{InstalledManifest, core_version, is_root, launchctl, port_open, probe_api};
 use crate::subscription::{
     build_subscription_config, download_subscription, validate_subscription_url,
@@ -32,7 +29,6 @@ pub struct InstallRequest {
     pub subscription_url: Option<String>,
     pub config_file: Option<PathBuf>,
     pub direct_rules: Vec<String>,
-    pub takeover_headless: bool,
     pub mixed_port: u16,
     pub api_port: u16,
     pub allow_missing_groups: bool,
@@ -45,7 +41,6 @@ impl Default for InstallRequest {
             subscription_url: None,
             config_file: None,
             direct_rules: Vec::new(),
-            takeover_headless: false,
             mixed_port: 7890,
             api_port: 9090,
             allow_missing_groups: false,
@@ -123,33 +118,6 @@ pub fn install(
 ) -> Result<InstallOutcome, ServiceError> {
     request.validate()?;
 
-    let mut took_over = false;
-    let result = install_inner(
-        paths,
-        bundle,
-        request,
-        dry_run,
-        skip_launchctl,
-        &mut took_over,
-    );
-    if result.is_err() && took_over {
-        // Best effort: do not leave the user offline after a failed takeover.
-        if !skip_launchctl && paths.root == ServicePaths::system().root {
-            let _ = stop_labels(false);
-        }
-        restore_old_headless(paths);
-    }
-    result
-}
-
-fn install_inner(
-    paths: &ServicePaths,
-    bundle: &BundlePaths,
-    request: &InstallRequest,
-    dry_run: bool,
-    skip_launchctl: bool,
-    took_over: &mut bool,
-) -> Result<InstallOutcome, ServiceError> {
     let system = paths.root == ServicePaths::system().root;
     let skip_launchctl = skip_launchctl || !system;
     if !dry_run && system && !is_root() {
@@ -179,14 +147,9 @@ fn install_inner(
         .map(|old| old != config)
         .unwrap_or(true);
 
-    // Stop our jobs first, then optionally the old headless. Both old labels
-    // must go: the old subscription job would otherwise reload its config into
-    // the new core through port 9090.
+    // Stop our jobs before replacing the binaries. Port checks below produce a
+    // clear error if something else still owns the proxy/API ports.
     stop_labels(skip_launchctl)?;
-    if request.takeover_headless && !skip_launchctl {
-        *took_over = true;
-        takeover_old_headless()?;
-    }
     if !skip_launchctl {
         wait_for_ports(&[request.api_port, request.mixed_port])?;
     }
@@ -215,7 +178,6 @@ fn install_inner(
         installed_at_unix: now_unix(),
         api_port: request.api_port,
         mixed_port: request.mixed_port,
-        took_over_headless: *took_over,
     };
     write_json(&paths.manifest_path(), &manifest, 0o644)?;
 
@@ -251,7 +213,6 @@ pub fn upgrade(
         ServiceError::Installer("内置内核尚未安装（缺少 options.json）".to_string())
     })?;
     let options: ConfigOptions = serde_json::from_str(&options_text)?;
-    let old_manifest = read_manifest(paths);
     let request = InstallRequest {
         api_port: options.api_port,
         mixed_port: options.mixed_port,
@@ -279,9 +240,6 @@ pub fn upgrade(
         installed_at_unix: now_unix(),
         api_port: options.api_port,
         mixed_port: options.mixed_port,
-        took_over_headless: old_manifest
-            .map(|manifest| manifest.took_over_headless)
-            .unwrap_or(false),
     };
     write_json(&paths.manifest_path(), &manifest, 0o644)?;
 
@@ -309,18 +267,12 @@ pub fn uninstall(
     if !skip_launchctl {
         stop_labels(false)?;
     }
-    let took_over = read_manifest(paths)
-        .map(|manifest| manifest.took_over_headless)
-        .unwrap_or(false);
     let _ = fs::remove_file(paths.main_plist_path());
     let _ = fs::remove_file(paths.subscription_plist_path());
     // Manifest marks "managed install present"; without it status falls back
-    // to external/not-installed even when config and logs are kept.
+    // to not-installed even when config and logs are kept.
     let _ = fs::remove_file(paths.manifest_path());
 
-    if took_over && !skip_launchctl {
-        restore_old_headless(paths);
-    }
     if purge {
         let _ = fs::remove_dir_all(&paths.root);
     }
@@ -442,32 +394,6 @@ fn stop_labels(skip_launchctl: bool) -> Result<(), ServiceError> {
     Ok(())
 }
 
-fn read_manifest(paths: &ServicePaths) -> Option<InstalledManifest> {
-    let text = fs::read_to_string(paths.manifest_path()).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-fn takeover_old_headless() -> Result<(), ServiceError> {
-    for label in [OLD_HEADLESS_LABEL, OLD_SUBSCRIPTION_LABEL] {
-        launchctl(&["bootout", &format!("system/{label}")], true)?;
-        launchctl(&["disable", &format!("system/{label}")], true)?;
-    }
-    Ok(())
-}
-
-fn restore_old_headless(paths: &ServicePaths) {
-    for (label, plist) in [
-        (OLD_HEADLESS_LABEL, paths.old_headless_plist_path()),
-        (OLD_SUBSCRIPTION_LABEL, paths.old_subscription_plist_path()),
-    ] {
-        let label = format!("system/{label}");
-        let _ = launchctl(&["enable", &label], true);
-        if let Some(plist) = plist.to_str() {
-            let _ = launchctl(&["bootstrap", "system", plist], true);
-        }
-    }
-}
-
 fn wait_for_ports(ports: &[u16]) -> Result<(), ServiceError> {
     for _ in 0..20 {
         if ports.iter().all(|port| !port_open(*port)) {
@@ -481,7 +407,7 @@ fn wait_for_ports(ports: &[u16]) -> Result<(), ServiceError> {
         .map(u16::to_string)
         .collect();
     Err(ServiceError::Installer(format!(
-        "端口仍被占用：{}。请先停用现有服务，或勾选接管旧 meow-headless",
+        "端口仍被占用：{}。请先关闭占用该端口的程序（例如旧的代理服务）",
         busy.join(", ")
     )))
 }
