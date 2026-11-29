@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::config::ConfigOptions;
 use crate::error::ServiceError;
 use crate::paths::{BundlePaths, MAIN_LABEL, SUBSCRIPTION_LABEL, ServicePaths};
-use crate::service::{InstalledManifest, core_version, is_root, launchctl, port_open, probe_api};
+use crate::service::{
+    DEFAULT_API_PORT, InstalledManifest, core_version, is_root, launchctl, port_open, probe_api,
+};
 use crate::subscription::{
     build_subscription_config, download_subscription, validate_subscription_url,
     write_subscription_url,
@@ -283,25 +285,17 @@ pub fn start(paths: &ServicePaths) -> Result<(), ServiceError> {
     if paths.root == ServicePaths::system().root && !is_root() {
         return Err(ServiceError::NotRoot);
     }
-    let label = format!("system/{MAIN_LABEL}");
-    if launchctl(&["kickstart", "-k", &label], false).is_ok() {
-        return Ok(());
-    }
+    let api_port = fs::read_to_string(paths.options_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<ConfigOptions>(&text).ok())
+        .map(|options| options.api_port)
+        .filter(|port| *port != 0)
+        .unwrap_or(DEFAULT_API_PORT);
 
-    launchctl(
-        &[
-            "bootstrap",
-            "system",
-            paths
-                .main_plist_path()
-                .to_str()
-                .ok_or_else(|| ServiceError::Installer("plist 路径不是 UTF-8".to_string()))?,
-        ],
-        false,
-    )?;
-    launchctl(&["enable", &label], true)?;
-    launchctl(&["kickstart", "-k", &label], false)?;
-    Ok(())
+    // A previous uninstall/reset may have left the labels disabled. Always
+    // stop first so bootstrap sees a clean state, then enable before bootstrap.
+    stop_labels(false)?;
+    start_launchd(paths, api_port)
 }
 
 pub fn stop(paths: &ServicePaths) -> Result<(), ServiceError> {
@@ -416,6 +410,9 @@ fn start_launchd(paths: &ServicePaths, api_port: u16) -> Result<(), ServiceError
     let main_label = format!("system/{MAIN_LABEL}");
     let subscription_label = format!("system/{SUBSCRIPTION_LABEL}");
 
+    // launchctl bootstrap fails with "Input/output error" for a disabled label;
+    // enable must happen first.
+    launchctl(&["enable", &main_label], true)?;
     launchctl(
         &[
             "bootstrap",
@@ -427,11 +424,11 @@ fn start_launchd(paths: &ServicePaths, api_port: u16) -> Result<(), ServiceError
         ],
         false,
     )?;
-    launchctl(&["enable", &main_label], true)?;
     launchctl(&["kickstart", "-k", &main_label], false)?;
 
     wait_for_api(api_port, &paths.main_log_path())?;
 
+    launchctl(&["enable", &subscription_label], true)?;
     launchctl(
         &[
             "bootstrap",
@@ -443,7 +440,6 @@ fn start_launchd(paths: &ServicePaths, api_port: u16) -> Result<(), ServiceError
         ],
         false,
     )?;
-    launchctl(&["enable", &subscription_label], true)?;
     launchctl(&["kickstart", "-k", &subscription_label], false)?;
     Ok(())
 }
@@ -520,7 +516,18 @@ fn copy_atomic(source: &Path, destination: &Path, mode: u32) -> Result<(), Servi
     let temporary = temporary_path(destination);
     fs::copy(source, &temporary)?;
     set_mode(&temporary, mode)?;
+    set_root_owner(&temporary)?;
     fs::rename(&temporary, destination)?;
+    Ok(())
+}
+
+/// `fs::copy` can preserve the source owner on macOS. A root daemon must not
+/// execute a binary writable by the desktop user; claim copied binaries as
+/// root:wheel when the installer runs as root.
+fn set_root_owner(path: &Path) -> Result<(), ServiceError> {
+    if is_root() {
+        std::os::unix::fs::chown(path, Some(0), Some(0))?;
+    }
     Ok(())
 }
 

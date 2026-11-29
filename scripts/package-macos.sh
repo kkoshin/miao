@@ -33,6 +33,9 @@ chmod 755 "$APP/Contents/Resources/core/meow" "$APP/Contents/Resources/core/meow
 chmod 644 "$APP/Contents/Resources/core/Country.mmdb"
 
 if command -v codesign >/dev/null 2>&1; then
+  # --deep does not reliably sign loose executables under Resources.
+  codesign --force --sign - "$APP/Contents/Resources/core/meow" >/dev/null 2>&1 || true
+  codesign --force --sign - "$APP/Contents/Resources/core/meowctl" >/dev/null 2>&1 || true
   codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || \
     echo "warning: ad-hoc codesign failed; the app still runs locally" >&2
 fi
