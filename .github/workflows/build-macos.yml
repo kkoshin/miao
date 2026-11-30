@@ -1,0 +1,271 @@
+name: Build macOS universal
+
+# Two native builds (Intel + Apple Silicon) are merged into one universal app.
+# A v* tag publishes a GitHub Release; manual runs only upload artifacts.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Match LSMinimumSystemVersion in packaging/Info.plist so every dependency
+  # (and the C code compiled by build scripts) targets the same floor.
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+  # Pinned runtime bundle. Bump the version and both checksums together.
+  MEOW_VERSION: v0.30.0
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # `macos-15-intel` is GitHub's x86_64 image (available until Aug 2027);
+        # `macos-15` is arm64. Each job builds natively, then the package job
+        # lipos the slices together.
+        include:
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            meow_sha256: 04bea923768c668cb6d29e51cefba92649f71c4194b46f3889374a9293c59191
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            meow_sha256: 67199fd8f10f77238b552f457cd21b7e95a1507e3ac5168a1623da99fa5bf5c6
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Prepare Rust toolchain
+        # rust-toolchain.toml pins 1.100.1; `rustup show` installs it on the runner.
+        run: |
+          set -euo pipefail
+          rustup show
+          rustup target add "${{ matrix.target }}"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Fetch meow core
+        env:
+          TARGET: ${{ matrix.target }}
+          MEOW_SHA256: ${{ matrix.meow_sha256 }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/meow-${MEOW_VERSION}-${TARGET}.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$archive" \
+            "https://github.com/meow-rs/meow-rs/releases/download/${MEOW_VERSION}/meow-${MEOW_VERSION}-${TARGET}.tar.gz"
+          printf '%s  %s\n' "$MEOW_SHA256" "$archive" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/core"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/core" --strip-components=1
+          chmod 755 "$RUNNER_TEMP/core/meow"
+
+      - name: Build release binaries
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target "${{ matrix.target }}" -p miao-app
+          cargo build --release --locked --target "${{ matrix.target }}" -p miao-service --bin miaoctl
+
+      - name: Stage and check architecture
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out/bin" "$out/core"
+          cp "target/${TARGET}/release/miao" "$out/bin/miao"
+          cp "target/${TARGET}/release/miaoctl" "$out/bin/miaoctl"
+          cp "$RUNNER_TEMP/core/meow" "$out/core/meow"
+          case "$TARGET" in
+            x86_64-apple-darwin) expected=x86_64 ;;
+            aarch64-apple-darwin) expected=arm64 ;;
+            *) echo "unexpected target: $TARGET" >&2; exit 1 ;;
+          esac
+          for file in "$out/bin/miao" "$out/bin/miaoctl" "$out/core/meow"; do
+            archs="$(lipo -archs "$file")"
+            echo "$file: $archs"
+            if ! echo "$archs" | grep -qw "$expected"; then
+              echo "expected $expected in $file" >&2
+              exit 1
+            fi
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: miao-${{ matrix.target }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    name: package (universal)
+    needs: build
+    runs-on: macos-15
+    permissions:
+      contents: write
+    env:
+      # mihomo's canonical GeoLite2-Country database, pinned by tag and digest.
+      COUNTRY_MMDB_URL: https://github.com/Dreamacro/maxmind-geoip/releases/download/20261112/Country.mmdb
+      COUNTRY_MMDB_SHA256: bdb2b3f86dc278e5a5df64bc6fbe3de03f4844a5e97945a94df76e77049ee788
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: miao-*
+
+      - name: Merge x86_64 and arm64 binaries
+        run: |
+          set -euo pipefail
+          mkdir -p combined core
+          for binary in miao miaoctl; do
+            lipo -create \
+              "artifacts/miao-x86_64-apple-darwin/bin/$binary" \
+              "artifacts/miao-aarch64-apple-darwin/bin/$binary" \
+              -output "combined/$binary"
+          done
+          lipo -create \
+            artifacts/miao-x86_64-apple-darwin/core/meow \
+            artifacts/miao-aarch64-apple-darwin/core/meow \
+            -output combined/meow
+          chmod 755 combined/miao combined/miaoctl combined/meow
+          for file in combined/miao combined/miaoctl combined/meow; do
+            archs="$(lipo -archs "$file")"
+            echo "$file: $archs"
+            case "$archs" in
+              *x86_64*arm64*|*arm64*x86_64*) ;;
+              *) echo "not universal: $file ($archs)" >&2; exit 1 ;;
+            esac
+          done
+
+      - name: Fetch Country.mmdb and stage core
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 5 -o core/Country.mmdb "$COUNTRY_MMDB_URL"
+          printf '%s  %s\n' "$COUNTRY_MMDB_SHA256" core/Country.mmdb | shasum -a 256 -c -
+          chmod 644 core/Country.mmdb
+          cp combined/meow core/meow
+
+      - name: Resolve version
+        id: version
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          fi
+          if [ -z "$version" ]; then
+            echo "cannot determine version" >&2
+            exit 1
+          fi
+          case "$version" in
+            *[!0-9A-Za-z._-]*)
+              echo "unsupported version '${version}': use tags like v0.1.0" >&2
+              exit 1
+              ;;
+          esac
+          # CFBundleShortVersionString only allows digits and dots.
+          info_version="${version%%-*}"
+          case "$info_version" in
+            ""|*[!0-9.]*)
+              echo "bundle version must be numeric: '${info_version}'" >&2
+              exit 1
+              ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "info_version=$info_version" >> "$GITHUB_OUTPUT"
+          echo "miao version: $version (bundle version: $info_version)"
+          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$info_version" != "$cargo_version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${cargo_version}; bump workspace.package.version first"
+            exit 1
+          fi
+
+      - name: Assemble Miao.app
+        env:
+          MIAO_BIN_DIR: ${{ github.workspace }}/combined
+          MIAO_CORE_DIR: ${{ github.workspace }}/core
+          MIAO_VERSION: ${{ steps.version.outputs.info_version }}
+          MIAO_BUILD_NUMBER: ${{ github.run_number }}
+        run: ./scripts/package-macos.sh
+
+      - name: Verify bundle
+        env:
+          INFO_VERSION: ${{ steps.version.outputs.info_version }}
+        run: |
+          set -euo pipefail
+          codesign --verify --deep --strict --verbose=2 dist/Miao.app
+          for file in \
+            dist/Miao.app/Contents/MacOS/miao \
+            dist/Miao.app/Contents/Resources/core/meow \
+            dist/Miao.app/Contents/Resources/core/miaoctl; do
+            archs="$(lipo -archs "$file")"
+            echo "$file: $archs"
+            case "$archs" in *x86_64*) ;; *) echo "missing x86_64: $file" >&2; exit 1 ;; esac
+            case "$archs" in *arm64*) ;; *) echo "missing arm64: $file" >&2; exit 1 ;; esac
+          done
+          plist_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/Miao.app/Contents/Info.plist)"
+          echo "Info.plist version: $plist_version"
+          test "$plist_version" = "$INFO_VERSION"
+
+      - name: Create DMG and zip
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          staging="$RUNNER_TEMP/dmg"
+          rm -rf "$staging"
+          mkdir -p "$staging"
+          cp -R dist/Miao.app "$staging/"
+          ln -s /Applications "$staging/Applications"
+          hdiutil create -volname "喵～" -srcfolder "$staging" -ov -format UDZO \
+            "dist/Miao-${VERSION}-macos-universal.dmg"
+          ditto -c -k --sequesterRsrc --keepParent dist/Miao.app \
+            "dist/Miao-${VERSION}-macos-universal.zip"
+          (
+            cd dist
+            shasum -a 256 Miao-*.dmg Miao-*.zip > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Miao-macos-universal
+          path: |
+            dist/Miao-*.dmg
+            dist/Miao-*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          prerelease_flag=""
+          case "$tag" in
+            *-*) prerelease_flag="--prerelease" ;;
+          esac
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" \
+              dist/Miao-*.dmg dist/Miao-*.zip dist/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" \
+              dist/Miao-*.dmg dist/Miao-*.zip dist/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" --title "喵～ ${tag}" --generate-notes --verify-tag $prerelease_flag
+          fi

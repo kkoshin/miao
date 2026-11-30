@@ -78,6 +78,8 @@ cargo run -p miao-app --features snapshot --example snapshot -- \
 
 The snapshot example uses GPUI's headless Metal renderer, so it needs no Screen Recording permission. It fetches a live snapshot from the API.
 
+`make bundle` only builds the host architecture. CI (`.github/workflows/build-macos.yml`) builds x86_64 on `macos-15-intel` and arm64 on `macos-15`, then `lipo`s `miao`, `miaoctl` and the meow core into one universal `Miao.app`, producing zip/DMG and publishing a GitHub Release for `v*` tags. The meow release and `Country.mmdb` are pinned by version and sha256 at the top of the workflow; bump them together. `scripts/package-macos.sh` accepts `MIAO_BIN_DIR`, `MIAO_CORE_DIR`, `MIAO_VERSION` and `MIAO_BUILD_NUMBER` so both local and CI packaging share one bundle layout and signing path.
+
 The release profile is size-oriented (`opt-level = "z"`, fat LTO, `codegen-units = 1`, `strip = true`); a cold rebuild takes roughly 12 minutes on the reference Intel Mac. `panic = "abort"` is deliberately **not** set because GPUI uses `catch_unwind` internally. If UI responsiveness matters more than bundle size, raise `opt-level` to `"s"` or `3` and rebuild.
 
 ### miaoctl (installed at `/Library/Application Support/miao/bin/miaoctl`)
@@ -215,7 +217,7 @@ Defaults: API `127.0.0.1:9090`, mixed proxy `7890`, TUN/fake-IP. Ports are store
 - **Version pins are load-bearing.** `gpui-kit` is exact-pinned and the toolchain is fixed; after any bump, run `cargo test --workspace`, `cargo run -- --check` and `make snapshot` before trusting the UI.
 - **macOS-only code paths.** `osascript`, `launchctl`, `ifconfig`, `route` and TUN handling are macOS-specific; do not assume portability.
 - **`vendor/core/` and `dist/` are gitignored.** Packaging needs `MIAO_CORE_DIR`, `vendor/core/` or an existing `target/dev-core`; the app/package scripts do not fetch the core.
-- **Packaging is ad-hoc signed.** Public distribution still needs Developer ID, notarization and an arm64 core (`docs/DEVELOPMENT.md` known limitation).
+- **Packaging is ad-hoc signed.** Public distribution still needs Developer ID and notarization; the universal app is built by GitHub Actions, while local `make bundle` only builds the host architecture (`docs/DEVELOPMENT.md` known limitation).
 - **Tests must not require root.** Use `--prefix`, `--skip-launchctl`, fake core executables and `MIAO_SETTINGS_PATH` for isolation.
 - **Privacy/product constraints:** don't display `/connections` targets or browsing history; the settings window may show the installed subscription address (root-owned file first, user-cached mirror as fallback), but don't surface it elsewhere; don't render emoji flags (use `HK`/`TW`/`JP` badges); quota is a subscription-refresh snapshot, not live usage, and unknown quota text is shown verbatim.
 

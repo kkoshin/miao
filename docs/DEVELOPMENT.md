@@ -39,7 +39,13 @@ crates/
 
 默认是托管模式：App 通过管理员授权安装 root LaunchDaemon，读取内核的本地 REST API（默认 `127.0.0.1:9090`）。开发时可用 `--api-url` / `--secret` 或 `MIAO_API_URL` / `MIAO_API_SECRET` 连接外部内核。
 
-打包脚本把 `meow`、`Country.mmdb`、`miaoctl` 放进 `Miao.app`。
+打包脚本把 `meow`、`Country.mmdb`、`miaoctl` 放进 `Miao.app`。本地 `make bundle` 只构建当前机器架构。
+
+### GitHub Actions 发布
+
+推送 `v*` 标签会触发 `.github/workflows/build-macos.yml`：`macos-15-intel` 和 `macos-15` 两个 runner 分别原生编译，再用 `lipo` 合成同时支持 Intel 与 Apple Silicon 的通用 `Miao.app`，产出 zip、DMG 和 `SHA256SUMS.txt`，并创建 GitHub Release。手动运行 workflow 只上传构建产物，不发 Release。
+
+CI 内置的内核版本和 `Country.mmdb` 固定在 workflow 顶部的环境变量里（带 sha256 校验）；升级时同步更新版本号和校验和。产物仍是 ad-hoc 签名，从 GitHub 下载后首次打开需要右键“打开”。
 
 ## 命令行与 MCP
 
@@ -55,7 +61,7 @@ MCP 通过 stdio 提供 `proxy_*` 和 `rules_*` 工具，权限由设置窗口�
 
 ## 限制
 
-- 当前为 ad-hoc 签名，公开分发前需要 Developer ID、公证和 arm64 core。
+- 当前为 ad-hoc 签名；公开分发前需要 Developer ID 和公证（通用包由 GitHub Actions 构建，本地 `make bundle` 仅当前架构）。
 - 额度来自订阅信息节点，最多滞后一个订阅更新周期。
 
 ## License
