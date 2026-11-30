@@ -153,8 +153,11 @@ jobs:
       - name: Require the x86_64 artifact
         run: |
           set -euo pipefail
-          if [ ! -x "artifacts/miao-x86_64-apple-darwin/bin/miao" ]; then
+          # upload-artifact does not preserve the executable bit, so only
+          # check for the file here; the merge step chmods its outputs.
+          if [ ! -f "artifacts/miao-x86_64-apple-darwin/bin/miao" ]; then
             echo "::error::the x86_64 build job did not produce an artifact"
+            find artifacts -maxdepth 3 -type f -print 2>/dev/null || true
             exit 1
           fi
 
@@ -164,7 +167,7 @@ jobs:
         run: |
           set -euo pipefail
           out="artifacts/miao-aarch64-apple-darwin"
-          if [ -x "$out/bin/miao" ]; then
+          if [ -f "$out/bin/miao" ]; then
             echo "native arm64 artifact present; skipping the cross fallback"
             exit 0
           fi
