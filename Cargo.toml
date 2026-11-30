@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/meow-core", "crates/meow-desktop", "crates/meow-service"]
-default-members = ["crates/meow-desktop"]
+members = ["crates/miao-core", "crates/miao-app", "crates/miao-service"]
+default-members = ["crates/miao-app"]
 resolver = "2"
 
 [workspace.package]
@@ -34,4 +34,9 @@ rustybuzz = { opt-level = 3 }
 taffy = { opt-level = 3 }
 
 [profile.release]
-strip = "symbols"
+# Distribution build: favor a small app bundle. GPUI still needs unwinding
+# (it uses catch_unwind internally), so do not set panic = "abort".
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

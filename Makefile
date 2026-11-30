@@ -24,8 +24,8 @@ clippy:
 	cargo clippy --workspace --all-targets -- -D warnings
 
 snapshot:
-	cargo run -p meow-desktop --features snapshot --example snapshot -- \
-		http://127.0.0.1:9090 /tmp/meow-desktop.png
+	cargo run -p miao-app --features snapshot --example snapshot -- \
+		http://127.0.0.1:9090 /tmp/miao.png
 
 bundle:
 	./scripts/package-macos.sh

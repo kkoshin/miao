@@ -4263,7 +4263,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "meow-core"
+name = "miao-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "gpui-kit",
+ "image",
+ "miao-core",
+ "miao-service",
+ "serde_json",
+ "smol",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "miao-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
@@ -4277,28 +4293,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "meow-desktop"
+name = "miao-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
- "gpui-kit",
- "image",
- "meow-core",
- "meow-service",
- "serde_json",
- "smol",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "meow-service"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "meow-core",
+ "miao-core",
  "regex",
  "serde",
  "serde-saphyr",
