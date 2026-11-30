@@ -43,7 +43,9 @@ crates/
 
 ### GitHub Actions 发布
 
-推送 `v*` 标签会触发 `.github/workflows/build-macos.yml`：`macos-15-intel` 和 `macos-15` 两个 runner 分别原生编译，再用 `lipo` 合成同时支持 Intel 与 Apple Silicon 的通用 `Miao.app`，产出 zip、DMG 和 `SHA256SUMS.txt`，并创建 GitHub Release。手动运行 workflow 只上传构建产物，不发 Release。
+推送 `v*` 标签会触发 `.github/workflows/build-macos.yml`：`macos-15-intel` 原生编译 x86_64，`macos-15` 原生编译 arm64；arm64 hosted runner 容量紧张时该 job 可能拿不到机器，package job 会自动在 Intel runner 上交叉编译补齐缺失的 arm64 slice，再用 `lipo` 合成同时支持 Intel 与 Apple Silicon 的通用 `Miao.app`，产出 zip、DMG 和 `SHA256SUMS.txt`，并创建 GitHub Release。手动运行 workflow 只上传构建产物，不发 Release。
+
+GitHub-hosted runner 的 arm64 排队/分配窗口没有可配置项，`timeout-minutes` 也不会延长等待；容量紧张时依赖上面的自动兜底。package job 暂用 Intel runner，Intel 镜像 2027-08 停止支持后需要把打包和 x86 交叉编译迁到 arm64。
 
 CI 内置的内核版本和 `Country.mmdb` 固定在 workflow 顶部的环境变量里（带 sha256 校验）；升级时同步更新版本号和校验和。产物仍是 ad-hoc 签名，从 GitHub 下载后首次打开需要右键“打开”。
 

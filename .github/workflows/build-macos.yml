@@ -1,7 +1,10 @@
 name: Build macOS universal
 
-# Two native builds (Intel + Apple Silicon) are merged into one universal app.
-# A v* tag publishes a GitHub Release; manual runs only upload artifacts.
+# x86_64 is built natively on Intel. Apple Silicon is built natively on the
+# arm64 pool when a runner is available; if that job fails or is cancelled
+# (the arm64 pool is often capacity-constrained), the package job cross-builds
+# the missing arm64 slice on Intel. A v* tag publishes a GitHub Release;
+# manual runs only upload artifacts.
 
 on:
   workflow_dispatch:
@@ -19,6 +22,8 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "13.0"
   # Pinned runtime bundle. Bump the version and both checksums together.
   MEOW_VERSION: v0.30.0
+  MEOW_SHA256_X86_64: 04bea923768c668cb6d29e51cefba92649f71c4194b46f3889374a9293c59191
+  MEOW_SHA256_AARCH64: 67199fd8f10f77238b552f457cd21b7e95a1507e3ac5168a1623da99fa5bf5c6
 
 concurrency:
   group: macos-${{ github.ref }}
@@ -26,21 +31,25 @@ concurrency:
 
 jobs:
   build:
-    name: build (${{ matrix.target }})
+    name: ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         # `macos-15-intel` is GitHub's x86_64 image (available until Aug 2027);
-        # `macos-15` is arm64. Each job builds natively, then the package job
-        # lipos the slices together.
+        # `macos-15` is arm64. The arm64 hosted pool is frequently
+        # capacity-constrained, so an arm64 failure is non-blocking: the
+        # package job cross-compiles the missing slice on Intel.
         include:
           - target: x86_64-apple-darwin
             runner: macos-15-intel
-            meow_sha256: 04bea923768c668cb6d29e51cefba92649f71c4194b46f3889374a9293c59191
+            label: build (x86_64-apple-darwin)
+            allow_failure: false
           - target: aarch64-apple-darwin
             runner: macos-15
-            meow_sha256: 67199fd8f10f77238b552f457cd21b7e95a1507e3ac5168a1623da99fa5bf5c6
+            label: build (aarch64-apple-darwin, best-effort)
+            allow_failure: true
+    continue-on-error: ${{ matrix.allow_failure }}
     steps:
       - uses: actions/checkout@v7
 
@@ -58,13 +67,17 @@ jobs:
       - name: Fetch meow core
         env:
           TARGET: ${{ matrix.target }}
-          MEOW_SHA256: ${{ matrix.meow_sha256 }}
         run: |
           set -euo pipefail
+          case "$TARGET" in
+            x86_64-apple-darwin) meow_sha256="$MEOW_SHA256_X86_64" ;;
+            aarch64-apple-darwin) meow_sha256="$MEOW_SHA256_AARCH64" ;;
+            *) echo "unexpected target: $TARGET" >&2; exit 1 ;;
+          esac
           archive="$RUNNER_TEMP/meow-${MEOW_VERSION}-${TARGET}.tar.gz"
           curl -fsSL --retry 3 --retry-delay 5 -o "$archive" \
             "https://github.com/meow-rs/meow-rs/releases/download/${MEOW_VERSION}/meow-${MEOW_VERSION}-${TARGET}.tar.gz"
-          printf '%s  %s\n' "$MEOW_SHA256" "$archive" | shasum -a 256 -c -
+          printf '%s  %s\n' "$meow_sha256" "$archive" | shasum -a 256 -c -
           mkdir -p "$RUNNER_TEMP/core"
           tar -xzf "$archive" -C "$RUNNER_TEMP/core" --strip-components=1
           chmod 755 "$RUNNER_TEMP/core/meow"
@@ -109,7 +122,11 @@ jobs:
   package:
     name: package (universal)
     needs: build
-    runs-on: macos-15
+    # Runs even when the best-effort native arm64 job fails or is cancelled.
+    if: always()
+    # Packaging runs on Intel during the transition so a busy arm64 pool
+    # cannot block the release; the fallback below also cross-builds arm64.
+    runs-on: macos-15-intel
     permissions:
       contents: write
     env:
@@ -119,10 +136,55 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v8
+      - name: Download x86_64 artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v8
         with:
-          path: artifacts
-          pattern: miao-*
+          name: miao-x86_64-apple-darwin
+          path: artifacts/miao-x86_64-apple-darwin
+
+      - name: Download arm64 artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: miao-aarch64-apple-darwin
+          path: artifacts/miao-aarch64-apple-darwin
+
+      - name: Require the x86_64 artifact
+        run: |
+          set -euo pipefail
+          if [ ! -x "artifacts/miao-x86_64-apple-darwin/bin/miao" ]; then
+            echo "::error::the x86_64 build job did not produce an artifact"
+            exit 1
+          fi
+
+      - name: Cross-build arm64 when the native job failed
+        env:
+          TARGET: aarch64-apple-darwin
+        run: |
+          set -euo pipefail
+          out="artifacts/miao-aarch64-apple-darwin"
+          if [ -x "$out/bin/miao" ]; then
+            echo "native arm64 artifact present; skipping the cross fallback"
+            exit 0
+          fi
+          echo "::warning::native arm64 artifact missing; cross-compiling on the Intel runner"
+          rustup show
+          rustup target add "$TARGET"
+          archive="$RUNNER_TEMP/meow-${MEOW_VERSION}-${TARGET}.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$archive" \
+            "https://github.com/meow-rs/meow-rs/releases/download/${MEOW_VERSION}/meow-${MEOW_VERSION}-${TARGET}.tar.gz"
+          printf '%s  %s\n' "$MEOW_SHA256_AARCH64" "$archive" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/core"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/core" --strip-components=1
+          chmod 755 "$RUNNER_TEMP/core/meow"
+          cargo build --release --locked --target "$TARGET" -p miao-app
+          cargo build --release --locked --target "$TARGET" -p miao-service --bin miaoctl
+          mkdir -p "$out/bin" "$out/core"
+          cp "target/${TARGET}/release/miao" "$out/bin/miao"
+          cp "target/${TARGET}/release/miaoctl" "$out/bin/miaoctl"
+          cp "$RUNNER_TEMP/core/meow" "$out/core/meow"
+          echo "arm64 cross-build complete"
 
       - name: Merge x86_64 and arm64 binaries
         run: |
