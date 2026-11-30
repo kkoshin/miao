@@ -38,7 +38,8 @@ struct SettingsData {
     installed_version: Option<String>,
     update_available: bool,
     last_update: Option<SubscriptionStatus>,
-    summary: String,
+    subscription_url: Option<String>,
+    mode: Option<String>,
     agent: AgentGrant,
     agent_error: Option<String>,
     agent_path: std::path::PathBuf,
@@ -96,7 +97,12 @@ impl SettingsWindow {
                 .and_then(|manifest| manifest.core_version.clone()),
             update_available: app.core_update_available(),
             last_update: app.last_update.clone(),
-            summary: app.service_summary(),
+            subscription_url: app.subscription_url(),
+            mode: app
+                .model
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.mode.clone()),
             agent,
             agent_error,
             agent_path,
@@ -107,12 +113,13 @@ impl SettingsWindow {
         }
     }
 
-    fn render_header(data: &SettingsData, theme: &Theme) -> AnyElement {
+    fn render_status_section(&self, data: &SettingsData, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
         let (icon, title, tone) = match &data.state {
             ServiceState::Checking => (IconName::HardDrive, "正在检查", theme.muted_foreground),
             ServiceState::External { .. } => (IconName::Network, "外部服务", theme.success),
             ServiceState::ManagedRunning { .. } => {
-                (IconName::HardDrive, "代理已开启", theme.success)
+                (IconName::CircleCheck, "代理已开启", theme.success)
             }
             ServiceState::ManagedStopped { .. } => {
                 (IconName::TriangleAlert, "代理未开启", theme.warning)
@@ -120,22 +127,87 @@ impl SettingsWindow {
             ServiceState::NotInstalled => (IconName::HardDrive, "开始使用", theme.warning),
             ServiceState::Failed { .. } => (IconName::TriangleAlert, "检查失败", theme.danger),
         };
+        let subtitle = status_subtitle(data);
+        let stopped = matches!(data.state, ServiceState::ManagedStopped { .. });
 
-        v_flex()
-            .gap_2()
+        let mut actions = h_flex().gap_2().items_center().flex_wrap().child(
+            Button::new("restart-service")
+                .outline()
+                .small()
+                .icon(IconName::RefreshCw)
+                .label(if stopped {
+                    "启动服务"
+                } else {
+                    "重启服务"
+                })
+                .loading(data.busy)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.app.update(cx, |app, cx| app.start_managed(window, cx));
+                })),
+        );
+        if data.update_available {
+            actions = actions.child(
+                Button::new("upgrade-managed")
+                    .primary()
+                    .small()
+                    .icon(IconName::ArrowDown)
+                    .label("更新内核")
+                    .loading(data.busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.app
+                            .update(cx, |app, cx| app.upgrade_managed(window, cx));
+                    })),
+            );
+        }
+        actions = actions.child(
+            Button::new("open-logs")
+                .ghost()
+                .small()
+                .icon(IconName::FolderOpen)
+                .label("打开日志")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.app.update(cx, |app, cx| app.open_logs(window, cx));
+                })),
+        );
+
+        let action_hint = if stopped {
+            "启动会把后台服务重新拉起来，不会重新下载订阅；需要管理员授权。打开日志可查看订阅和内核输出。"
+        } else if data.update_available {
+            "重启只重启后台服务，不会重新下载订阅；重启和更新内核都需要管理员授权。打开日志可查看订阅和内核输出。"
+        } else {
+            "重启只重启后台服务，不会重新下载订阅；重启需要管理员授权。打开日志可查看订阅和内核输出。"
+        };
+
+        section_card(theme)
+            .gap_4()
             .child(
                 h_flex()
                     .gap_3()
-                    .items_center()
+                    .items_start()
                     .child(Icon::new(icon).size_6().text_color(tone))
-                    .child(div().text_xl().font_semibold().child(title)),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .line_height(relative(1.5))
-                    .text_color(theme.muted_foreground)
-                    .child(data.summary.clone()),
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(div().text_lg().font_semibold().child(title))
+                                    .when(data.update_available, |row| {
+                                        row.child(Tag::warning().outline().small().child("可更新"))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .line_height(relative(1.5))
+                                    .text_color(theme.muted_foreground)
+                                    .child(subtitle),
+                            ),
+                    ),
             )
             .when(data.error.is_some(), |this| {
                 this.child(
@@ -160,136 +232,14 @@ impl SettingsWindow {
                         ),
                 )
             })
-            .into_any_element()
-    }
-
-    fn render_proxy_section(&self, data: &SettingsData, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let version = data.installed_version.as_deref().unwrap_or("未知");
-        let last_update_text = match &data.last_update {
-            Some(update) => {
-                let status = if update.success {
-                    if update.changed {
-                        "成功 · 配置已更新"
-                    } else {
-                        "成功 · 无变化"
-                    }
-                } else {
-                    "失败"
-                };
-                let detail = update
-                    .error
-                    .as_deref()
-                    .map(|error| format!("：{}", short_text(error, 80)))
-                    .unwrap_or_default();
-                format!(
-                    "上次订阅：{} · {}{}",
-                    format_checked_at(update.checked_at_unix),
-                    status,
-                    detail
-                )
-            }
-            None => "上次订阅：尚无记录".to_string(),
-        };
-
-        let mut version_row = h_flex().gap_2().items_center().child(
-            div()
-                .text_xs()
-                .font_family(theme.mono_font_family.clone())
-                .text_color(theme.muted_foreground)
-                .child(format!("版本 {version}")),
-        );
-        if data.update_available {
-            version_row = version_row.child(Tag::secondary().outline().small().child("可更新"));
-        }
-
-        let mut actions = h_flex().gap_2().items_center().flex_wrap().child(
-            Button::new("start-managed")
-                .outline()
-                .small()
-                .icon(IconName::RefreshCw)
-                .label("重新开启")
-                .loading(data.busy)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.app.update(cx, |app, cx| app.start_managed(window, cx));
-                })),
-        );
-        if data.update_available {
-            actions = actions.child(
-                Button::new("upgrade-managed")
-                    .primary()
-                    .small()
-                    .label("更新版本")
-                    .loading(data.busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.app
-                            .update(cx, |app, cx| app.upgrade_managed(window, cx));
-                    })),
-            );
-        }
-        actions = actions
-            .child(
-                Button::new("update-subscription")
-                    .outline()
-                    .small()
-                    .label("更新订阅")
-                    .loading(data.busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.app.update(cx, |app, cx| {
-                            app.update_subscription_now(window, cx);
-                        });
-                    })),
-            )
-            .child(
-                Button::new("open-logs")
-                    .ghost()
-                    .small()
-                    .label("日志")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.app.update(cx, |app, cx| app.open_logs(window, cx));
-                    })),
-            );
-
-        section_card(theme)
-            .child(section_heading(theme, "代理", None))
-            .child(version_row)
+            .child(section_divider(theme))
             .child(actions)
             .child(
                 div()
                     .text_xs()
-                    .text_color(theme.muted_foreground.opacity(0.75))
-                    .child(last_update_text),
-            )
-            .child(section_divider(theme))
-            .child(
-                div()
-                    .text_xs()
-                    .font_medium()
-                    .text_color(theme.muted_foreground)
-                    .child("更换订阅（会重新生成配置）"),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.subscription_input).h(px(34.))),
-                    )
-                    .child(
-                        Button::new("replace-subscription")
-                            .outline()
-                            .small()
-                            .label("更换")
-                            .loading(data.busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let url =
-                                    this.subscription_input.read(cx).value().trim().to_string();
-                                this.app.update(cx, |app, cx| {
-                                    app.install_managed_with(url, window, cx);
-                                });
-                            })),
-                    ),
+                    .line_height(relative(1.5))
+                    .text_color(theme.muted_foreground.opacity(0.7))
+                    .child(action_hint),
             )
             .into_any_element()
     }
@@ -300,32 +250,257 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let (last_text, last_color) = last_update_summary(data.last_update.as_ref(), theme);
 
-        section_card(theme)
-            .child(section_heading(theme, "订阅", None))
-            .child(Input::new(&self.subscription_input).h(px(34.)))
-            .child(
-                h_flex().gap_2().items_center().child(
-                    Button::new("install-managed")
-                        .primary()
+        let current = match &data.subscription_url {
+            Some(url) => {
+                let copy = url.clone();
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .px_3()
+                    .py_2()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.border.opacity(0.45))
+                    .bg(theme.background.opacity(0.35))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.foreground.opacity(0.85))
+                            .child(url.clone()),
+                    )
+                    .child(
+                        Button::new("copy-subscription")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Copy)
+                            .label("复制")
+                            .on_click(cx.listener(move |_this, _, window, cx| {
+                                match copy_to_clipboard(&copy) {
+                                    Ok(()) => window.push_notification(
+                                        Notification::success("订阅地址已复制").title("订阅"),
+                                        cx,
+                                    ),
+                                    Err(error) => window.push_notification(
+                                        Notification::error(short_error(&error)).title("复制失败"),
+                                        cx,
+                                    ),
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
+            None => h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .px_3()
+                .py_2()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border.opacity(0.45))
+                .bg(theme.background.opacity(0.35))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("未记录当前订阅地址"),
+                )
+                .child(
+                    Button::new("read-subscription")
+                        .outline()
                         .small()
-                        .label("开启代理")
+                        .icon(IconName::Eye)
+                        .label("读取地址")
                         .loading(data.busy)
                         .on_click(cx.listener(|this, _, window, cx| {
-                            let url = this.subscription_input.read(cx).value().trim().to_string();
                             this.app.update(cx, |app, cx| {
-                                app.install_managed_with(url, window, cx);
+                                app.read_installed_subscription_url(window, cx);
                             });
                         })),
-                ),
+                )
+                .into_any_element(),
+        };
+
+        section_card(theme)
+            .gap_4()
+            .child(section_heading(theme, "订阅", Some("每 24 小时自动更新")))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(field_label(theme, "当前订阅"))
+                    .child(current),
             )
+            .when(data.subscription_url.is_none(), |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .line_height(relative(1.5))
+                        .text_color(theme.muted_foreground.opacity(0.7))
+                        .child("旧版本只把地址保存在系统目录；读取需要一次管理员授权。"),
+                )
+            })
             .child(
                 div()
                     .text_xs()
-                    .text_color(theme.muted_foreground.opacity(0.75))
-                    .child("首次开启需要输入一次 Mac 管理员密码；默认开启全局代理。"),
+                    .line_height(relative(1.5))
+                    .text_color(last_color)
+                    .child(last_text),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex().gap_2().items_center().child(
+                            Button::new("update-subscription")
+                                .outline()
+                                .small()
+                                .icon(IconName::RotateCw)
+                                .label("更新订阅")
+                                .loading(data.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.app.update(cx, |app, cx| {
+                                        app.update_subscription_now(window, cx);
+                                    });
+                                })),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .line_height(relative(1.5))
+                            .text_color(theme.muted_foreground.opacity(0.7))
+                            .child("重新下载当前订阅并热加载配置，需要管理员授权。"),
+                    ),
+            )
+            .child(section_divider(theme))
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(field_label(theme, "更换订阅"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .line_height(relative(1.5))
+                            .text_color(theme.muted_foreground.opacity(0.7))
+                            .child("输入新地址并应用后，会重新下载订阅、生成配置并重启后台内核。"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&self.subscription_input).h(px(34.))),
+                            )
+                            .child(
+                                Button::new("replace-subscription")
+                                    .outline()
+                                    .small()
+                                    .label("更换并应用")
+                                    .loading(data.busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let url = this
+                                            .subscription_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_string();
+                                        this.app.update(cx, |app, cx| {
+                                            app.install_managed_with(url, window, cx);
+                                        });
+                                    })),
+                            ),
+                    ),
             )
             .into_any_element()
+    }
+
+    fn render_setup_section(&self, data: &SettingsData, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let mut section = section_card(theme)
+            .gap_4()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        Icon::new(IconName::HardDrive)
+                            .size_6()
+                            .text_color(theme.warning),
+                    )
+                    .child(div().text_lg().font_semibold().child("开始使用")),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .line_height(relative(1.5))
+                    .text_color(theme.muted_foreground)
+                    .child("粘贴订阅地址并开启代理；首次开启需要输入一次 Mac 管理员密码。"),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(field_label(theme, "订阅地址"))
+                    .child(Input::new(&self.subscription_input).h(px(34.)))
+                    .child(
+                        h_flex().gap_2().items_center().child(
+                            Button::new("install-managed")
+                                .primary()
+                                .small()
+                                .label("开启代理")
+                                .loading(data.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let url =
+                                        this.subscription_input.read(cx).value().trim().to_string();
+                                    this.app.update(cx, |app, cx| {
+                                        app.install_managed_with(url, window, cx);
+                                    });
+                                })),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .line_height(relative(1.5))
+                            .text_color(theme.muted_foreground.opacity(0.75))
+                            .child("默认以 TUN 接管系统流量，订阅每 24 小时自动更新。"),
+                    ),
+            );
+
+        if let Some(error) = &data.error {
+            section = section.child(
+                div()
+                    .text_xs()
+                    .line_height(relative(1.4))
+                    .text_color(theme.danger)
+                    .child(error.clone()),
+            );
+        }
+        if data.busy {
+            section = section.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(Spinner::new().color(theme.primary))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("正在等待管理员授权或处理…"),
+                    ),
+            );
+        }
+
+        section.into_any_element()
     }
 
     fn render_agent_section(&self, data: &SettingsData, cx: &mut Context<Self>) -> AnyElement {
@@ -744,15 +919,16 @@ impl Render for SettingsWindow {
                             .mx_auto()
                             .gap_5()
                             .p_6()
-                            .child(Self::render_header(&data, &theme))
+                            .child(if data.installed {
+                                self.render_status_section(&data, cx)
+                            } else {
+                                self.render_setup_section(&data, cx)
+                            })
                             .when(data.installed, |this| {
-                                this.child(self.render_proxy_section(&data, cx))
+                                this.child(self.render_subscription_section(&data, cx))
                             })
                             .when(data.installed, |this| {
                                 this.child(self.render_agent_section(&data, cx))
-                            })
-                            .when(!data.installed, |this| {
-                                this.child(self.render_subscription_section(&data, cx))
                             }),
                     ),
             )
@@ -841,6 +1017,97 @@ fn section_divider(theme: &Theme) -> AnyElement {
         .h(px(1.))
         .bg(theme.border.opacity(0.35))
         .into_any_element()
+}
+
+fn status_subtitle(data: &SettingsData) -> String {
+    match &data.state {
+        ServiceState::Checking => "正在读取后台服务状态…".to_string(),
+        ServiceState::External { url, version } => format!(
+            "连接到 {url}{}",
+            version
+                .as_deref()
+                .map(|version| format!(" · {}", display_version(version)))
+                .unwrap_or_default()
+        ),
+        ServiceState::ManagedRunning { version, .. } => {
+            let version = version
+                .as_deref()
+                .or(data.installed_version.as_deref())
+                .map(display_version)
+                .unwrap_or_else(|| "未知版本".to_string());
+            let mode = data
+                .mode
+                .as_deref()
+                .filter(|mode| !mode.trim().is_empty())
+                .map(mode_label);
+            match mode {
+                Some(mode) => format!("内置内核 {version} · {mode}"),
+                None => format!("内置内核 {version}"),
+            }
+        }
+        ServiceState::ManagedStopped { .. } => format!(
+            "内置内核 {} · 后台服务当前未运行",
+            data.installed_version
+                .as_deref()
+                .map(display_version)
+                .unwrap_or_else(|| "未知版本".to_string())
+        ),
+        ServiceState::NotInstalled => "填写订阅地址即可开始使用".to_string(),
+        ServiceState::Failed { message } => message.clone(),
+    }
+}
+
+fn display_version(version: &str) -> String {
+    let version = version.trim();
+    if version.is_empty() || version == "未知" {
+        "未知版本".to_string()
+    } else {
+        format!("v{}", version.trim_start_matches('v'))
+    }
+}
+
+fn mode_label(mode: &str) -> String {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "rule" => "规则模式".to_string(),
+        "global" => "全局模式".to_string(),
+        "direct" => "直连模式".to_string(),
+        other if !other.is_empty() => format!("{other} 模式"),
+        _ => "未知模式".to_string(),
+    }
+}
+
+fn last_update_summary(update: Option<&SubscriptionStatus>, theme: &Theme) -> (String, Hsla) {
+    match update {
+        Some(update) => {
+            let (status, color) = if update.success {
+                if update.changed {
+                    ("成功 · 配置已更新", theme.success)
+                } else {
+                    ("成功 · 无变化", theme.success)
+                }
+            } else {
+                ("失败", theme.danger)
+            };
+            let detail = update
+                .error
+                .as_deref()
+                .map(|error| format!("：{}", short_text(error, 80)))
+                .unwrap_or_default();
+            (
+                format!(
+                    "上次检查：{} · {}{}",
+                    format_checked_at(update.checked_at_unix),
+                    status,
+                    detail
+                ),
+                color.opacity(0.9),
+            )
+        }
+        None => (
+            "尚无订阅更新记录".to_string(),
+            theme.muted_foreground.opacity(0.75),
+        ),
+    }
 }
 
 fn format_checked_at(unix: u64) -> String {

@@ -69,6 +69,7 @@ fn settings_round_trip_uses_private_permissions() {
     let path = dir.join("settings.json");
     let settings = AppSettings {
         custom_direct_rules: vec!["DOMAIN-SUFFIX,example.test,DIRECT".to_string()],
+        subscription_url: Some("https://example.test/subscribe?token=example".to_string()),
     };
     settings.save_to(&path).unwrap();
 
@@ -76,6 +77,10 @@ fn settings_round_trip_uses_private_permissions() {
     assert_eq!(
         loaded.custom_direct_rules,
         vec!["DOMAIN-SUFFIX,example.test,DIRECT"]
+    );
+    assert_eq!(
+        loaded.subscription_url.as_deref(),
+        Some("https://example.test/subscribe?token=example")
     );
     assert_eq!(
         std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,

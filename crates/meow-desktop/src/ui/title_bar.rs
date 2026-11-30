@@ -30,37 +30,39 @@ impl MeowApp {
                     .items_center()
                     .text_color(theme.foreground)
                     .child(div().flex_1())
-                    .child(
-                        h_flex()
-                            .id("connection-status")
-                            .h_6()
-                            .px_2()
-                            .gap_2()
-                            .items_center()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(status_color.opacity(0.25))
-                            .bg(status_color.opacity(0.1))
-                            // The status dialog is only actionable while
-                            // connected, so only then does the pill react.
-                            .when(self.model.connected, |this| {
-                                this.cursor_pointer()
-                                    .hover(move |this| this.bg(status_color.opacity(0.18)))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_connection_dialog(window, cx);
-                                    }))
-                            })
-                            .child(status_dot(status_color, 6.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(status_color)
-                                    .child(self.connection_label()),
-                            ),
-                    )
+                    .when(!self.showing_onboarding(), |this| {
+                        this.child(
+                            h_flex()
+                                .id("connection-status")
+                                .h_6()
+                                .px_2()
+                                .gap_2()
+                                .items_center()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(status_color.opacity(0.25))
+                                .bg(status_color.opacity(0.1))
+                                // The status dialog is only actionable while
+                                // connected, so only then does the pill react.
+                                .when(self.model.connected, |this| {
+                                    this.cursor_pointer()
+                                        .hover(move |this| this.bg(status_color.opacity(0.18)))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_connection_dialog(window, cx);
+                                        }))
+                                })
+                                .child(status_dot(status_color, 6.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(status_color)
+                                        .child(self.connection_label()),
+                                ),
+                        )
+                    })
                     .child(
                         Button::new("service")
                             .ghost()

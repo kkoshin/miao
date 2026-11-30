@@ -22,6 +22,12 @@ pub struct AppSettings {
     /// Rules such as `DOMAIN-SUFFIX,example.test,DIRECT` that are prepended to
     /// every generated config. Kept out of code so personal rules stay local.
     pub custom_direct_rules: Vec<String>,
+    /// Last subscription address installed from the app. The root-owned
+    /// `subscription-url.txt` remains the updater's source of truth; this copy
+    /// only lets the settings window show the address when the root file is
+    /// unreadable from the user session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subscription_url: Option<String>,
 }
 
 impl AppSettings {
@@ -58,4 +64,24 @@ fn set_mode_600(path: &Path) -> Result<(), ServiceError> {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_without_a_subscription_url_still_load() {
+        let settings: AppSettings =
+            serde_json::from_str(r#"{"custom_direct_rules":["DOMAIN,a.test,DIRECT"]}"#).unwrap();
+        assert_eq!(settings.custom_direct_rules.len(), 1);
+        assert!(settings.subscription_url.is_none());
+    }
+
+    #[test]
+    fn missing_subscription_url_is_not_serialized() {
+        let settings = AppSettings::default();
+        let value: serde_json::Value = serde_json::to_value(&settings).unwrap();
+        assert!(value.get("subscription_url").is_none());
+    }
 }

@@ -169,11 +169,13 @@ rules_apply
 
 齿轮按钮里可以：
 
-- 更新订阅、更换订阅地址
+- 查看代理状态、内核版本和上次订阅更新时间
+- 重启后台服务、更新内核、打开日志目录
+- 查看当前订阅地址，立即更新订阅或更换订阅
 - 授权本机 Agent 通过 MCP 查询/切换节点、管理自定义直连规则
-- 查看版本、更新内核
-- 打开日志目录
-- 关闭代理（卸载后台服务）
+- 关闭代理（主窗口连接状态菜单中）
+
+订阅地址会在通过 App 安装或更换时记到用户私有的 `settings.json`（0600），用于设置页展示；内核更新仍只读取系统目录里 root 所有的 `subscription-url.txt`。旧版本安装第一次打开设置时，如果系统文件对当前用户不可读，点一次“读取地址”并授权即可导入，之后直接显示。
 
 端口、系统代理/TUN 开关暂时没有 UI。
 
@@ -243,6 +245,7 @@ GPUI render → ui/* → gpui-kit 组件
 - 节点名前的 emoji 旗帜在部分字体回退链里会变成豆腐块，因此列表和链路使用 `HK` / `TW` / `JP` 等区域徽标，显示名去掉旗帜前缀。
 - 节点列表、按钮、输入框、通知、标题栏等来自 gpui-kit；侧边栏组导航为应用自定义行（便于展示额度和分组），视觉 token 与 gpui-kit 共用。主题由 `ThemeRegistry` 内嵌加载，解析失败时回退到默认暗色主题。
 - 自动组只读；Selector 组可写。切换前会校验节点确实属于当前组，并拒绝订阅信息伪节点。
+- 未启动或尚未拿到代理数据时，主窗口只保留状态和开启入口；连接胶囊、内核版本和底部状态栏等有数据后再出现。
 
 ## 测试
 
@@ -273,13 +276,21 @@ cargo run -p meow-service --bin meowctl -- \
 ```bash
 cargo run -p meow-desktop --features snapshot --example snapshot \
   -- http://127.0.0.1:9090 /tmp/meow.png
+
+# 设置窗口（用示例订阅地址预览）
+cargo run -p meow-desktop --features snapshot --example snapshot \
+  -- http://127.0.0.1:9090 /tmp/meow-settings.png settings
+
+# 未启动状态
+cargo run -p meow-desktop --features snapshot --example snapshot \
+  -- http://127.0.0.1:9090 /tmp/meow-stopped.png stopped
 ```
 
 ## 已知限制
 
 - 只在 macOS 13.7 x86_64 + Xcode 15.2 + Rust 1.100.1 上实际构建、链接、渲染验证；gpui-kit 上游文档的基线更高，因此版本被精确固定（`gpui-kit = "=0.11.0"`，其依赖 `gpui-pre = 0.3.14`）。升级前请先跑一遍离屏截图和 `--check`。
 - 代理默认使用 9090/7890；开启前会检查端口，被其他程序占用时会给出提示。
-- 设置支持 Agent 接入、更新/更换订阅、版本更新和日志；自定义 DIRECT 规则改由 MCP 管理；端口、系统代理和 TUN 开关尚未提供 UI。
+- 设置支持查看当前订阅地址、更新/更换订阅、重启服务、版本更新和日志；自定义 DIRECT 规则改由 MCP 管理；端口、系统代理和 TUN 开关尚未提供 UI。
 - `meowctl` 和服务目前是 ad-hoc 签名；公开分发前需要 Developer ID、公证，以及 Apple Silicon 的 arm64 core。
 - 构建 staging 使用 `MEOW_CORE_DIR` 或 `vendor/core/`；公开发布前应改为从固定版本的 meow-rs 发布包/源码获取并校验。
 - 额度来自订阅信息节点，可能最多滞后一个订阅更新周期（本机为每天一次）；没有 total/已用字段时不会伪造进度条。无法解析的额度文本（例如“不限”）会原样显示。

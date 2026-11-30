@@ -17,8 +17,8 @@ use gpui_kit::*;
 use meow_core::{MeowClient, Model, Snapshot};
 use meow_service::{
     AppSettings, ConnectionMode, InstallRequest, InstalledManifest, ServiceController,
-    ServiceState, SubscriptionQuota, SubscriptionStatus, core_version, run_as_admin,
-    write_install_request,
+    ServiceState, SubscriptionQuota, SubscriptionStatus, core_version, read_subscription_url,
+    run_as_admin, validate_subscription_url, write_install_request,
 };
 
 use crate::ui::node_list::{NodeListDelegate, split_pending};
@@ -334,6 +334,7 @@ impl MeowApp {
         // Rules can be edited through MCP while this window is open; reload
         // before an install so a stale in-memory copy cannot overwrite them.
         self.settings = AppSettings::load();
+        let subscription_for_mirror = subscription.clone();
         let request = InstallRequest {
             subscription_url: Some(subscription),
             direct_rules: self.settings.custom_direct_rules.clone(),
@@ -374,6 +375,7 @@ impl MeowApp {
                 match result {
                     Ok(_) => {
                         this.setup_error = None;
+                        this.remember_subscription_url(&subscription_for_mirror);
                         match MeowClient::new(this.service.managed_api_url()) {
                             Ok(client) => {
                                 this.switch_client(Arc::new(client), ConnectionMode::Managed, cx);
@@ -398,6 +400,81 @@ impl MeowApp {
                         window
                             .push_notification(Notification::error(message).title("开启失败"), cx);
                         this.start_status_polling(cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The address shown in settings. The root-owned file is canonical; when
+    /// the user session cannot read it, fall back to the last address the app
+    /// installed. A stale mirror cannot override a readable canonical file.
+    pub(crate) fn subscription_url(&self) -> Option<String> {
+        read_subscription_url(&self.service.paths.subscription_url_path())
+            .ok()
+            .or_else(|| self.settings.subscription_url.clone())
+    }
+
+    /// Remember the address for display without clobbering rules an agent may
+    /// have changed since this window loaded.
+    fn remember_subscription_url(&mut self, url: &str) {
+        let mut settings = AppSettings::load();
+        settings.subscription_url = Some(url.to_string());
+        if let Err(error) = settings.save() {
+            tracing::warn!("failed to remember subscription URL: {error}");
+        }
+        self.settings = settings;
+    }
+
+    /// Read the root-owned address through one administrator prompt. Older
+    /// installs kept the URL only in the system directory, so this is the
+    /// one-time migration path for showing it in settings.
+    pub(crate) fn read_installed_subscription_url(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.setup_busy {
+            return;
+        }
+        let path = self.service.paths.subscription_url_path();
+        self.setup_busy = true;
+        cx.notify();
+
+        self.install_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let cat = std::path::PathBuf::from("/bin/cat");
+            let result = cx
+                .background_spawn(async move {
+                    run_as_admin(&cat, &[path.to_string_lossy().to_string()])
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.setup_busy = false;
+                match result {
+                    Ok(text) => {
+                        let url = text.trim().to_string();
+                        match validate_subscription_url(&url) {
+                            Ok(()) => {
+                                this.remember_subscription_url(&url);
+                                window.push_notification(
+                                    Notification::success("已读取当前订阅地址").title("订阅"),
+                                    cx,
+                                );
+                            }
+                            Err(error) => window.push_notification(
+                                Notification::error(short_error(&error.to_string()))
+                                    .title("读取失败"),
+                                cx,
+                            ),
+                        }
+                    }
+                    Err(error) => {
+                        let message = short_error(&error.to_string());
+                        window.push_notification(
+                            Notification::error(message).title("读取订阅地址失败"),
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
@@ -677,7 +754,7 @@ impl MeowApp {
 
     pub(crate) fn service_summary(&self) -> String {
         match &self.service_state {
-            ServiceState::Checking => "正在检查…".to_string(),
+            ServiceState::Checking => "正在读取后台服务状态…".to_string(),
             ServiceState::External { url, version } => format!(
                 "外部服务 {url}{}",
                 version
@@ -685,16 +762,10 @@ impl MeowApp {
                     .map(|version| format!(" · {version}"))
                     .unwrap_or_default()
             ),
-            ServiceState::ManagedRunning { version, .. } => format!(
-                "代理已开启{}",
-                version
-                    .as_deref()
-                    .map(|version| format!(" · {version}"))
-                    .unwrap_or_default()
-            ),
-            ServiceState::ManagedStopped { .. } => "代理未开启".to_string(),
-            ServiceState::NotInstalled => "尚未开启代理".to_string(),
-            ServiceState::Failed { message } => format!("检查失败：{message}"),
+            ServiceState::ManagedRunning { .. } => "等待代理数据".to_string(),
+            ServiceState::ManagedStopped { .. } => String::new(),
+            ServiceState::NotInstalled => "内置内核尚未安装".to_string(),
+            ServiceState::Failed { message } => message.clone(),
         }
     }
 
@@ -906,6 +977,21 @@ impl MeowApp {
         cx.notify();
     }
 
+    /// Open the settings window for the offscreen snapshot example.
+    pub fn preview_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+    }
+
+    /// Seed a stopped managed service for the offscreen snapshot example.
+    pub fn preview_stopped(&mut self, manifest: Option<InstalledManifest>, cx: &mut Context<Self>) {
+        self.poll_task = Task::ready(());
+        self.status_task = Task::ready(());
+        self.service_state = ServiceState::ManagedStopped { manifest };
+        self.model = Model::default();
+        self.sync_list(cx);
+        cx.notify();
+    }
+
     /// Seed a connection error for the offscreen snapshot example.
     pub fn preview_error(&mut self, message: String, cx: &mut Context<Self>) {
         self.fetching = false;
@@ -1014,7 +1100,9 @@ impl Render for MeowApp {
                             .child(self.render_content(cx)),
                     ),
             )
-            .child(self.render_status_bar(cx))
+            .when(!self.showing_onboarding(), |this| {
+                this.child(self.render_status_bar(cx))
+            })
     }
 }
 

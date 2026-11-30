@@ -55,6 +55,9 @@ impl MeowApp {
             ServiceState::Failed { .. } => (IconName::TriangleAlert, "检查失败", theme.danger),
         };
 
+        let summary = self.service_summary();
+        let has_summary = !summary.is_empty();
+
         v_flex()
             .w_full()
             .max_w(px(560.))
@@ -71,13 +74,15 @@ impl MeowApp {
                     .child(Icon::new(icon).size_6().text_color(tone))
                     .child(div().text_lg().font_semibold().child(title)),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .line_height(relative(1.5))
-                    .text_color(theme.muted_foreground)
-                    .child(self.service_summary()),
-            )
+            .when(has_summary, move |this| {
+                this.child(
+                    div()
+                        .text_sm()
+                        .line_height(relative(1.5))
+                        .text_color(theme.muted_foreground)
+                        .child(summary),
+                )
+            })
             .when(error.is_some(), |this| {
                 this.child(
                     div()
