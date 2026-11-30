@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icons/AppIcon.png" width="128" alt="喵～ App 图标">
+</p>
+
 # 喵～（miao）
 
 一个简单的 macOS 代理 App：填上服务商给你的订阅地址，点一下就能用。
