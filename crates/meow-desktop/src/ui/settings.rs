@@ -1,26 +1,32 @@
 //! Standalone settings window: service controls, subscription and rules.
 
+use gpui_kit::base::FocusableExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme, TitleBar,
     WindowExt as _,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     h_flex,
     input::{Input, InputState},
     notification::Notification,
+    radio::{Radio, RadioGroup},
     spinner::Spinner,
+    switch::Switch,
     tag::Tag,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use meow_service::{ServiceState, SubscriptionStatus};
+use meow_service::{
+    AgentGrant, AgentScope, AuditEntry, ServiceState, SubscriptionStatus, now_unix_ms,
+    read_audit_tail, user_data_dir,
+};
 
 use crate::app::{MeowApp, short_error};
 
 pub struct SettingsWindow {
     app: Entity<MeowApp>,
     subscription_input: Entity<InputState>,
-    direct_rule_input: Entity<InputState>,
     _app_observer: Subscription,
 }
 
@@ -31,22 +37,24 @@ struct SettingsData {
     error: Option<String>,
     installed_version: Option<String>,
     update_available: bool,
-    rules: Vec<String>,
     last_update: Option<SubscriptionStatus>,
     summary: String,
+    agent: AgentGrant,
+    agent_error: Option<String>,
+    agent_path: std::path::PathBuf,
+    agent_mcp_command: String,
+    agent_mcp_config: String,
+    audit: Vec<AuditEntry>,
 }
 
 impl SettingsWindow {
     fn new(app: Entity<MeowApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscription_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://… 订阅地址"));
-        let direct_rule_input = cx
-            .new(|cx| InputState::new(window, cx).placeholder("DOMAIN-SUFFIX,example.test,DIRECT"));
         let _app_observer = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
             subscription_input,
-            direct_rule_input,
             _app_observer,
         }
     }
@@ -62,6 +70,22 @@ impl SettingsWindow {
                 }
                 _ => None,
             });
+        let agent_path = AgentGrant::default_path();
+        let (agent, agent_error) = match AgentGrant::load(&agent_path) {
+            Ok(grant) => (grant, None),
+            Err(error) => (AgentGrant::default(), Some(error.to_string())),
+        };
+        let meowctl = app.service.paths.meowctl_path();
+        let mcp_config = serde_json::json!({
+            "mcpServers": {
+                "meow": {
+                    "command": meowctl.display().to_string(),
+                    "args": ["mcp"]
+                }
+            }
+        });
+        let audit = read_audit_tail(&user_data_dir().join(meow_service::AUDIT_FILE_NAME), 3);
+
         SettingsData {
             state: app.service_state.clone(),
             installed: app.service.managed_installed(),
@@ -71,9 +95,15 @@ impl SettingsWindow {
                 .installed_manifest()
                 .and_then(|manifest| manifest.core_version.clone()),
             update_available: app.core_update_available(),
-            rules: app.settings.custom_direct_rules.clone(),
             last_update: app.last_update.clone(),
             summary: app.service_summary(),
+            agent,
+            agent_error,
+            agent_path,
+            agent_mcp_command: format!("{} mcp", meowctl.display()),
+            agent_mcp_config: serde_json::to_string_pretty(&mcp_config)
+                .unwrap_or_else(|_| mcp_config.to_string()),
+            audit,
         }
     }
 
@@ -298,23 +328,129 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    fn render_rules_section(&self, data: &SettingsData, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
+    fn render_agent_section(&self, data: &SettingsData, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let now = now_unix_ms();
+        let active = data.agent.is_active_at(now);
+        let expired = data.agent.enabled && !active;
+        let config = data.agent_mcp_config.clone();
 
-        let mut rules = v_flex().gap_1();
-        if data.rules.is_empty() {
-            rules = rules.child(
+        let status = if active {
+            format!(
+                "已开启 · {} · {}",
+                format_agent_scopes(&data.agent.scopes),
+                match data.agent.remaining_ms(now) {
+                    None => "长期有效".to_string(),
+                    Some(remaining) => format_remaining_ms(remaining),
+                }
+            )
+        } else if expired {
+            "授权已过期，重新开启即可恢复".to_string()
+        } else {
+            "未授权。开启后，Agent 只能执行下方勾选的权限。".to_string()
+        };
+        let status_color = if active {
+            theme.success
+        } else if expired {
+            theme.warning
+        } else {
+            theme.muted_foreground
+        };
+
+        let switch = Switch::new("agent-enabled")
+            .checked(active)
+            .focus_ring(active)
+            .accessibility_label("允许 Agent 接入")
+            .tooltip("允许本机 Agent 通过 MCP 操作代理")
+            .on_click(cx.listener(|this, checked, window, cx| {
+                this.set_agent_enabled(*checked, window, cx);
+            }));
+
+        let scopes_section = v_flex()
+            .gap_3()
+            .child(field_label(&theme, "权限"))
+            .child(self.scope_checkbox(
+                AgentScope::Read,
+                data.agent.has_scope(AgentScope::Read),
+                active,
+                cx,
+            ))
+            .child(self.scope_checkbox(
+                AgentScope::Test,
+                data.agent.has_scope(AgentScope::Test),
+                active,
+                cx,
+            ))
+            .child(self.scope_checkbox(
+                AgentScope::Switch,
+                data.agent.has_scope(AgentScope::Switch),
+                active,
+                cx,
+            ))
+            .child(self.scope_checkbox(
+                AgentScope::Rules,
+                data.agent.has_scope(AgentScope::Rules),
+                active,
+                cx,
+            ));
+
+        let expiry_index = usize::from(data.agent.expires_at_unix_ms.is_some());
+        let expiry_section = if active {
+            v_flex()
+                .gap_2()
+                .child(field_label(&theme, "有效期"))
+                .child(
+                    RadioGroup::horizontal("agent-expiry")
+                        .selected_index(Some(expiry_index))
+                        .child(Radio::new("agent-expiry-forever").label("长期有效"))
+                        .child(Radio::new("agent-expiry-hour").label("限时自动关闭"))
+                        .on_click(cx.listener(|this, index, window, cx| {
+                            this.set_agent_expiry(*index == 1, window, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground.opacity(0.7))
+                        .child("选择限时会把有效期重置为 1 小时；更长时长可用 meowctl agent enable --duration 设置。"),
+                )
+        } else {
+            v_flex().gap_2().child(field_label(&theme, "有效期")).child(
+                h_flex()
+                    .gap_5()
+                    .items_center()
+                    .child(static_radio(expiry_index == 0, "长期有效", &theme))
+                    .child(static_radio(expiry_index == 1, "限时自动关闭", &theme)),
+            )
+        };
+
+        let mut section = section_card(&theme)
+            .gap_4()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(section_heading(&theme, "Agent 接入", Some("MCP")))
+                    .child(switch),
+            )
+            .child(
                 div()
                     .text_xs()
-                    .text_color(theme.muted_foreground.opacity(0.75))
-                    .child("暂无规则"),
-            );
-        }
-        for (index, rule) in data.rules.iter().enumerate() {
-            rules = rules.child(
+                    .line_height(relative(1.5))
+                    .text_color(status_color)
+                    .child(status),
+            )
+            .child(section_divider(&theme))
+            .child(scopes_section)
+            .child(expiry_section)
+            .child(section_divider(&theme))
+            .child(
                 h_flex()
-                    .gap_2()
+                    .gap_3()
                     .items_center()
+                    .child(value_label(&theme, "MCP 命令"))
                     .child(
                         div()
                             .flex_1()
@@ -322,78 +458,252 @@ impl SettingsWindow {
                             .truncate()
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
-                            .text_color(theme.foreground.opacity(0.85))
-                            .child(rule.clone()),
+                            .text_color(theme.foreground.opacity(0.8))
+                            .child(data.agent_mcp_command.clone()),
                     )
                     .child(
-                        Button::new(format!("remove-rule-{index}"))
-                            .ghost()
+                        Button::new("agent-copy")
+                            .outline()
                             .small()
-                            .label("删除")
-                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                this.app
-                                    .update(cx, |app, cx| app.remove_direct_rule(index, cx));
+                            .label("复制配置")
+                            .on_click(cx.listener(move |_this, _, window, cx| {
+                                match copy_to_clipboard(&config) {
+                                    Ok(()) => window.push_notification(
+                                        Notification::success("已复制，粘贴到 Agent 的 MCP 配置即可")
+                                            .title("MCP 配置"),
+                                        cx,
+                                    ),
+                                    Err(error) => window.push_notification(
+                                        Notification::error(short_error(&error)).title("复制失败"),
+                                        cx,
+                                    ),
+                                }
+                                cx.notify();
                             })),
                     ),
-            );
-        }
-
-        section_card(theme)
-            .child(section_heading(
-                theme,
-                "自定义 DIRECT 规则",
-                Some("前置到 rules"),
-            ))
-            .child(rules)
+            )
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap_3()
+                    .items_center()
+                    .child(value_label(&theme, "授权文件"))
                     .child(
                         div()
                             .flex_1()
-                            .child(Input::new(&self.direct_rule_input).h(px(34.))),
-                    )
-                    .child(
-                        Button::new("add-rule")
-                            .outline()
-                            .small()
-                            .label("添加")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let rule =
-                                    this.direct_rule_input.read(cx).value().trim().to_string();
-                                this.app
-                                    .update(cx, |app, cx| app.push_direct_rule(rule, cx));
-                                this.direct_rule_input.update(cx, |state, cx| {
-                                    state.set_value("", window, cx);
-                                });
-                            })),
-                    ),
-            )
-            .child(section_divider(theme))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        Button::new("apply-rules")
-                            .primary()
-                            .small()
-                            .label("保存并应用")
-                            .loading(data.busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.app.update(cx, |app, cx| {
-                                    app.apply_direct_rules(window, cx);
-                                });
-                            })),
-                    )
-                    .child(
-                        div()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
-                            .text_color(theme.muted_foreground.opacity(0.75))
-                            .child("读取已保存的订阅地址并热加载"),
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground.opacity(0.8))
+                            .child(data.agent_path.display().to_string()),
                     ),
             )
-            .into_any_element()
+            .child(
+                div()
+                    .text_xs()
+                    .line_height(relative(1.5))
+                    .text_color(theme.muted_foreground.opacity(0.7))
+                    .child(
+                        "在 Agent 的 MCP 配置里加入上面的命令。修改权限或有效期会立即生效，无需重启 App。",
+                    ),
+            );
+
+        if let Some(error) = &data.agent_error {
+            section = section.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(format!("授权文件无效：{error}")),
+            );
+        }
+
+        section = section.child(section_divider(&theme)).child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(field_label(&theme, "最近 Agent 操作"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground.opacity(0.55))
+                        .child("审计记录"),
+                ),
+        );
+
+        if data.audit.is_empty() {
+            section = section.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground.opacity(0.55))
+                    .child("暂无记录"),
+            );
+        } else {
+            let mut rows = v_flex().gap_1();
+            for entry in data.audit.iter().rev() {
+                let color = match entry.result.as_str() {
+                    "ok" => theme.success,
+                    "error" => theme.danger,
+                    _ => theme.muted_foreground,
+                };
+                rows = rows.child(
+                    div()
+                        .text_xs()
+                        .line_height(relative(1.4))
+                        .text_color(color.opacity(0.9))
+                        .child(describe_audit(entry)),
+                );
+            }
+            section = section.child(rows);
+        }
+
+        section.into_any_element()
+    }
+
+    fn scope_checkbox(
+        &self,
+        scope: AgentScope,
+        checked: bool,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (id, title, description) = match scope {
+            AgentScope::Read => (
+                "agent-scope-read",
+                "读取状态",
+                "查看服务状态、代理组、节点、额度和审计",
+            ),
+            AgentScope::Test => ("agent-scope-test", "延迟测试", "对 Selector 组执行测速"),
+            AgentScope::Switch => (
+                "agent-scope-switch",
+                "切换节点",
+                "切换 Selector 组中的节点；自动组仍然只读",
+            ),
+            AgentScope::Rules => (
+                "agent-scope-rules",
+                "自定义规则",
+                "添加或删除 DIRECT 规则；应用时可能请求管理员授权",
+            ),
+        };
+        let theme = cx.theme().clone();
+        if enabled {
+            v_flex()
+                .gap_1()
+                .child(
+                    Checkbox::new(id)
+                        .label(title)
+                        .checked(checked)
+                        .on_click(cx.listener(move |this, checked, window, cx| {
+                            this.toggle_agent_scope(scope, *checked, window, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .pl(px(26.))
+                        .text_xs()
+                        .line_height(relative(1.4))
+                        .text_color(theme.muted_foreground.opacity(0.7))
+                        .child(description),
+                )
+                .into_any_element()
+        } else {
+            h_flex()
+                .gap_2()
+                .items_start()
+                .child(disabled_check_indicator(checked, &theme))
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .line_height(relative(1.4))
+                                .text_color(theme.muted_foreground.opacity(0.6))
+                                .child(description),
+                        ),
+                )
+                .into_any_element()
+        }
+    }
+
+    fn set_agent_enabled(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut grant = AgentGrant::load(&AgentGrant::default_path()).unwrap_or_default();
+        if enabled {
+            let scopes = if grant.scopes.is_empty() {
+                all_agent_scopes()
+            } else {
+                grant.scopes.clone()
+            };
+            let expires_at = grant
+                .expires_at_unix_ms
+                .filter(|expires| *expires > now_unix_ms());
+            grant = AgentGrant::enable(scopes, expires_at);
+        } else {
+            grant.disable();
+        }
+        self.save_agent_grant(grant, window, cx);
+    }
+
+    fn toggle_agent_scope(
+        &mut self,
+        scope: AgentScope,
+        checked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut grant = AgentGrant::load(&AgentGrant::default_path()).unwrap_or_default();
+        if !grant.is_active_at(now_unix_ms()) {
+            return;
+        }
+        let mut scopes: Vec<AgentScope> = grant
+            .scopes
+            .iter()
+            .filter_map(|stored| AgentScope::parse(stored))
+            .collect();
+        if checked {
+            if !scopes.contains(&scope) {
+                scopes.push(scope);
+            }
+        } else {
+            scopes.retain(|stored| *stored != scope);
+        }
+        grant.scopes = AgentScope::ALL
+            .iter()
+            .filter(|scope| scopes.contains(scope))
+            .map(|scope| scope.as_str().to_string())
+            .collect();
+        grant.updated_at_unix_ms = Some(now_unix_ms());
+        self.save_agent_grant(grant, window, cx);
+    }
+
+    fn set_agent_expiry(&mut self, limited: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut grant = AgentGrant::load(&AgentGrant::default_path()).unwrap_or_default();
+        if !grant.is_active_at(now_unix_ms()) {
+            return;
+        }
+        grant.expires_at_unix_ms = limited.then(|| now_unix_ms().saturating_add(3_600_000));
+        grant.updated_at_unix_ms = Some(now_unix_ms());
+        self.save_agent_grant(grant, window, cx);
+    }
+
+    fn save_agent_grant(&mut self, grant: AgentGrant, window: &mut Window, cx: &mut Context<Self>) {
+        match grant.save(&AgentGrant::default_path()) {
+            Ok(()) => window.push_notification(
+                Notification::success("Agent 权限已更新").title("Agent 接入"),
+                cx,
+            ),
+            Err(error) => window.push_notification(
+                Notification::error(error.to_string()).title("Agent 授权失败"),
+                cx,
+            ),
+        }
+        cx.notify();
     }
 }
 
@@ -438,11 +748,11 @@ impl Render for SettingsWindow {
                             .when(data.installed, |this| {
                                 this.child(self.render_proxy_section(&data, cx))
                             })
+                            .when(data.installed, |this| {
+                                this.child(self.render_agent_section(&data, cx))
+                            })
                             .when(!data.installed, |this| {
                                 this.child(self.render_subscription_section(&data, cx))
-                            })
-                            .when(data.installed, |this| {
-                                this.child(self.render_rules_section(&data, cx))
                             }),
                     ),
             )
@@ -551,4 +861,191 @@ fn short_text(value: &str, max_chars: usize) -> String {
     } else {
         truncated
     }
+}
+
+fn all_agent_scopes() -> Vec<String> {
+    AgentScope::ALL
+        .iter()
+        .map(|scope| scope.as_str().to_string())
+        .collect()
+}
+
+fn disabled_check_indicator(checked: bool, theme: &Theme) -> AnyElement {
+    let border = theme.border.opacity(0.9);
+    div()
+        .mt(px(1.))
+        .flex_shrink_0()
+        .size(px(16.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(if checked { border } else { border.opacity(0.6) })
+        .bg(if checked {
+            theme.muted
+        } else {
+            theme.background
+        })
+        .when(checked, |this| {
+            this.child(
+                Icon::new(IconName::Check)
+                    .with_size(px(11.))
+                    .text_color(theme.muted_foreground),
+            )
+        })
+        .into_any_element()
+}
+
+fn static_radio(checked: bool, label: &str, theme: &Theme) -> AnyElement {
+    h_flex()
+        .gap_2()
+        .items_center()
+        .child(
+            div()
+                .flex_shrink_0()
+                .size(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border.opacity(if checked { 0.9 } else { 0.6 }))
+                .bg(if checked {
+                    theme.muted
+                } else {
+                    theme.background
+                })
+                .when(checked, |this| {
+                    this.child(div().size(px(7.)).rounded_full().bg(theme.muted_foreground))
+                }),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(label.to_string()),
+        )
+        .into_any_element()
+}
+
+fn format_agent_scopes(scopes: &[String]) -> String {
+    if scopes.is_empty() {
+        return "未选择权限".to_string();
+    }
+    let labels: Vec<&str> = scopes
+        .iter()
+        .map(|scope| match scope.as_str() {
+            "read" => "读取",
+            "test" => "测速",
+            "switch" => "切换",
+            "rules" => "规则",
+            other => other,
+        })
+        .collect();
+    labels.join("、")
+}
+
+fn field_label(theme: &Theme, text: &str) -> AnyElement {
+    div()
+        .text_xs()
+        .font_medium()
+        .text_color(theme.muted_foreground)
+        .child(text.to_string())
+        .into_any_element()
+}
+
+fn value_label(theme: &Theme, text: &str) -> AnyElement {
+    div()
+        .w(px(64.))
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(text.to_string())
+        .into_any_element()
+}
+
+fn format_remaining_ms(remaining: u64) -> String {
+    let seconds = remaining / 1000;
+    let minutes = seconds / 60;
+    let hours = minutes / 60;
+    let days = hours / 24;
+    if days > 0 {
+        format!("剩余 {days} 天")
+    } else if hours > 0 {
+        format!("剩余 {hours} 小时")
+    } else if minutes > 0 {
+        format!("剩余 {minutes} 分钟")
+    } else {
+        format!("剩余 {seconds} 秒")
+    }
+}
+
+fn describe_audit(entry: &AuditEntry) -> String {
+    let action = match entry.action.as_str() {
+        "switch" => "切换",
+        "test" => "测速",
+        "rules_add" => "添加规则",
+        "rules_remove" => "删除规则",
+        "rules_apply" => "应用规则",
+        other => other,
+    };
+    let summary = entry
+        .summary
+        .as_deref()
+        .map(|summary| format!(" {summary}"))
+        .unwrap_or_default();
+    let group = entry
+        .group
+        .as_deref()
+        .map(|group| format!(" [{group}]"))
+        .unwrap_or_default();
+    let node = entry
+        .node
+        .as_deref()
+        .map(|node| format!(" -> {node}"))
+        .unwrap_or_default();
+    let result = match entry.result.as_str() {
+        "ok" => "成功",
+        "unchanged" => "未变更",
+        "dry_run" => "预演",
+        "error" => "失败",
+        other => other,
+    };
+    let error = entry
+        .error
+        .as_deref()
+        .map(|error| format!(" · {}", short_text(error, 60)))
+        .unwrap_or_default();
+    short_text(
+        &format!(
+            "{} · {}{group}{node}{summary} · {result}{error}",
+            format_audit_time(entry.at_unix_ms),
+            action
+        ),
+        110,
+    )
+}
+
+fn format_audit_time(unix_ms: u64) -> String {
+    chrono::DateTime::<chrono::Local>::from(
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(unix_ms),
+    )
+    .format("%m-%d %H:%M")
+    .to_string()
+}
+
+fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    use std::io::Write as _;
+
+    let mut child = std::process::Command::new("pbcopy")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    if let Some(stdin) = child.stdin.as_mut() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|error| error.to_string())?;
+    }
+    child.wait().map_err(|error| error.to_string())?;
+    Ok(())
 }

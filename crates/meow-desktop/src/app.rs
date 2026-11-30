@@ -16,9 +16,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use meow_core::{MeowClient, Model, Snapshot};
 use meow_service::{
-    AppSettings, ConfigOptions, ConnectionMode, DEFAULT_API_PORT, InstallRequest,
-    InstalledManifest, ServiceController, ServiceState, SubscriptionQuota, SubscriptionStatus,
-    core_version, run_as_admin, write_install_request, write_options_file,
+    AppSettings, ConnectionMode, InstallRequest, InstalledManifest, ServiceController,
+    ServiceState, SubscriptionQuota, SubscriptionStatus, core_version, run_as_admin,
+    write_install_request,
 };
 
 use crate::ui::node_list::{NodeListDelegate, split_pending};
@@ -331,6 +331,9 @@ impl MeowApp {
             return;
         };
 
+        // Rules can be edited through MCP while this window is open; reload
+        // before an install so a stale in-memory copy cannot overwrite them.
+        self.settings = AppSettings::load();
         let request = InstallRequest {
             subscription_url: Some(subscription),
             direct_rules: self.settings.custom_direct_rules.clone(),
@@ -544,119 +547,6 @@ impl MeowApp {
         !self.requires_setup() && self.model.snapshot.is_some()
     }
 
-    pub(crate) fn push_direct_rule(&mut self, rule: String, cx: &mut Context<Self>) {
-        let rule = rule.trim().to_string();
-        if rule.is_empty() {
-            return;
-        }
-        if !self
-            .settings
-            .custom_direct_rules
-            .iter()
-            .any(|existing| existing == &rule)
-        {
-            self.settings.custom_direct_rules.push(rule);
-            let _ = self.settings.save();
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn remove_direct_rule(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.settings.custom_direct_rules.len() {
-            self.settings.custom_direct_rules.remove(index);
-            let _ = self.settings.save();
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn apply_direct_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.setup_busy {
-            return;
-        }
-        let _ = self.settings.save();
-        if !self.service.managed_installed() {
-            window.push_notification(Notification::info("规则已保存，安装内置内核时生效"), cx);
-            return;
-        }
-
-        let Some(bundle) = self.service.bundle.clone() else {
-            window.push_notification(
-                Notification::error("找不到内置内核资源").title("无法应用"),
-                cx,
-            );
-            return;
-        };
-        let manifest = self.service.manifest();
-        let options = ConfigOptions {
-            mixed_port: manifest
-                .as_ref()
-                .map(|manifest| manifest.mixed_port)
-                .unwrap_or(7890),
-            api_port: manifest
-                .as_ref()
-                .map(|manifest| manifest.api_port)
-                .unwrap_or(DEFAULT_API_PORT),
-            direct_rules: self.settings.custom_direct_rules.clone(),
-            allow_missing_groups: true,
-            ..ConfigOptions::default()
-        };
-        let options_path = match write_options_file(&options) {
-            Ok(path) => path,
-            Err(error) => {
-                window.push_notification(
-                    Notification::error(short_error(&error.to_string())).title("无法应用"),
-                    cx,
-                );
-                return;
-            }
-        };
-
-        let meowctl = bundle.meowctl();
-        let paths = self.service.paths.clone();
-        let api = self.service.managed_api_url();
-        self.setup_busy = true;
-        cx.notify();
-
-        self.install_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let args = vec![
-                "reconfigure".to_string(),
-                "--options".to_string(),
-                options_path.to_string_lossy().to_string(),
-                "--run-dir".to_string(),
-                paths.root.to_string_lossy().to_string(),
-                "--core".to_string(),
-                paths.core_path().to_string_lossy().to_string(),
-                "--api".to_string(),
-                api,
-            ];
-            let result = cx
-                .background_spawn(async move { run_as_admin(&meowctl, &args) })
-                .await;
-            let _ = std::fs::remove_file(&options_path);
-
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.setup_busy = false;
-                match result {
-                    Ok(_) => {
-                        this.setup_error = None;
-                        this.start_status_polling(cx);
-                        window.push_notification(
-                            Notification::success("自定义规则已应用").title("配置已更新"),
-                            cx,
-                        );
-                    }
-                    Err(error) => {
-                        let message = short_error(&error.to_string());
-                        this.setup_error = Some(message.clone());
-                        window
-                            .push_notification(Notification::error(message).title("应用失败"), cx);
-                    }
-                }
-                cx.notify();
-            });
-        }));
-    }
-
     pub(crate) fn update_subscription_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.setup_busy {
             return;
@@ -853,22 +743,27 @@ impl MeowApp {
         let Some(group) = self.model.selected_group() else {
             return;
         };
-        if !group.is_selector() {
-            self.clear_list_selection(window, cx);
-            window.push_notification(
-                Notification::info("自动组由 meow 内核管理，请在手动选择组中切换")
-                    .title("只读代理组"),
-                cx,
-            );
+        let Some(snapshot) = self.model.snapshot.as_ref() else {
             return;
-        }
+        };
         let group_name = group.name.clone();
-        if meow_core::is_info_node(&node) || !group.members.iter().any(|member| member == &node) {
+        if let Err(error) = meow_core::validate_switch(snapshot, &group_name, &node) {
             self.clear_list_selection(window, cx);
-            window.push_notification(
-                Notification::error("该节点不在当前代理组中").title("无法切换"),
-                cx,
-            );
+            match error {
+                meow_core::SwitchError::ReadOnlyGroup { .. } => {
+                    window.push_notification(
+                        Notification::info("自动组由 meow 内核管理，请在手动选择组中切换")
+                            .title("只读代理组"),
+                        cx,
+                    );
+                }
+                _ => {
+                    window.push_notification(
+                        Notification::error("该节点不在当前代理组中").title("无法切换"),
+                        cx,
+                    );
+                }
+            }
             return;
         }
         if group.now.as_deref() == Some(node.as_str()) {

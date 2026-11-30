@@ -1,33 +1,6 @@
 //! Small formatting helpers shared by the UI modules.
 
-/// Split a leading flag emoji from a node name.
-///
-/// Subscriptions commonly use `🇭🇰|香港-IEPL 01`. The flag is rendered as its
-/// own glyph so the text starts with the meaningful part of the name.
-pub fn split_flag(name: &str) -> (Option<String>, String) {
-    let mut chars = name.char_indices();
-    let Some((_, first)) = chars.next() else {
-        return (None, name.to_string());
-    };
-    let Some((second_index, second)) = chars.next() else {
-        return (None, name.to_string());
-    };
-
-    if is_regional_indicator(first) && is_regional_indicator(second) {
-        let flag_end = second_index + second.len_utf8();
-        let flag = name[..flag_end].to_string();
-        let rest = name[flag_end..]
-            .trim_start_matches(['|', '｜', ' ', '-', '·', '/'])
-            .trim();
-        (Some(flag), rest.to_string())
-    } else {
-        (None, name.to_string())
-    }
-}
-
-fn is_regional_indicator(c: char) -> bool {
-    ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
-}
+pub use meow_core::{display_name, region_code};
 
 pub fn mode_label(mode: Option<&str>) -> &'static str {
     match mode {
@@ -54,79 +27,6 @@ pub fn kind_label(kind: &str) -> String {
     }
 }
 
-/// A short, font-robust region code for a node or group name.
-///
-/// Emoji flags are not guaranteed to be present in every text fallback chain
-/// (the offscreen renderer, in particular, draws tofu), so the UI uses these
-/// two-letter codes instead of flag glyphs.
-pub fn region_code(name: &str) -> Option<&'static str> {
-    const REGIONS: &[(&str, &str)] = &[
-        ("香港", "HK"),
-        ("hong kong", "HK"),
-        ("台湾", "TW"),
-        ("台灣", "TW"),
-        ("taiwan", "TW"),
-        ("日本", "JP"),
-        ("japan", "JP"),
-        ("新加坡", "SG"),
-        ("singapore", "SG"),
-        ("美国", "US"),
-        ("united states", "US"),
-        ("韩国", "KR"),
-        ("韓國", "KR"),
-        ("korea", "KR"),
-        ("澳门", "MO"),
-        ("澳門", "MO"),
-        ("macau", "MO"),
-        ("英国", "UK"),
-        ("united kingdom", "UK"),
-        ("德国", "DE"),
-        ("germany", "DE"),
-        ("法国", "FR"),
-        ("france", "FR"),
-        ("加拿大", "CA"),
-        ("canada", "CA"),
-        ("澳大利亚", "AU"),
-        ("australia", "AU"),
-        ("乌克兰", "UA"),
-        ("ukraine", "UA"),
-        ("阿联酋", "AE"),
-        ("italy", "IT"),
-        ("意大利", "IT"),
-        ("荷兰", "NL"),
-        ("netherlands", "NL"),
-        ("土耳其", "TR"),
-        ("turkey", "TR"),
-        ("印度尼西亚", "ID"),
-        ("印尼", "ID"),
-        ("indonesia", "ID"),
-        ("马来西亚", "MY"),
-        ("malaysia", "MY"),
-        ("泰国", "TH"),
-        ("thailand", "TH"),
-        ("越南", "VN"),
-        ("vietnam", "VN"),
-        ("菲律宾", "PH"),
-        ("philippines", "PH"),
-        ("阿根廷", "AR"),
-        ("argentina", "AR"),
-        ("印度", "IN"),
-        ("india", "IN"),
-        ("巴西", "BR"),
-        ("brazil", "BR"),
-    ];
-    let lower = name.to_lowercase();
-    REGIONS
-        .iter()
-        .find(|(needle, _)| name.contains(needle) || lower.contains(needle))
-        .map(|(_, code)| *code)
-}
-
-/// The display name of a node without its leading flag emoji.
-pub fn display_name(name: &str) -> String {
-    split_flag(name).1
-}
-
 /// A compact label for chain chips and status text: `TW 台湾-IEPL 01`.
 pub fn region_label(name: &str) -> String {
     let display = display_name(name);
@@ -143,11 +43,14 @@ mod tests {
     #[test]
     fn splits_regional_flags() {
         assert_eq!(
-            split_flag("🇭🇰|香港-IEPL 01"),
+            meow_core::split_flag("🇭🇰|香港-IEPL 01"),
             (Some("🇭🇰".into()), "香港-IEPL 01".into())
         );
-        assert_eq!(split_flag("台湾-自动"), (None, "台湾-自动".into()));
-        assert_eq!(split_flag("DIRECT"), (None, "DIRECT".into()));
+        assert_eq!(
+            meow_core::split_flag("台湾-自动"),
+            (None, "台湾-自动".into())
+        );
+        assert_eq!(meow_core::split_flag("DIRECT"), (None, "DIRECT".into()));
     }
 
     #[test]

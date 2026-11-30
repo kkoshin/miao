@@ -8,6 +8,8 @@ pub mod api;
 pub mod error;
 pub mod model;
 pub mod quota;
+pub mod region;
+pub mod selection;
 pub mod state;
 
 pub use api::{MeowClient, TrafficTotals};
@@ -17,6 +19,10 @@ pub use model::{
     Snapshot, VersionInfo, is_builtin_node,
 };
 pub use quota::{Expiry, ExpiryDate, Quota, TrafficAmount, is_info_node, parse_quota};
+pub use region::{display_name, region_code, region_matches, split_flag};
+pub use selection::{
+    Selection, SwitchError, SwitchTarget, ensure_selector_group, resolve_switch, validate_switch,
+};
 pub use state::{
     Model, NodeRow, SidebarSection, SwitchRequest, TrafficState, format_bytes, format_speed,
     relative_time,

@@ -4297,12 +4297,14 @@ name = "meow-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "meow-core",
  "regex",
  "serde",
  "serde-saphyr",
  "serde_json",
  "thiserror 2.0.21",
+ "tiny_http",
  "ureq",
 ]
 

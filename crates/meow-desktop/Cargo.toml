@@ -21,13 +21,13 @@ chrono.workspace = true
 gpui-kit.workspace = true
 meow-core = { path = "../meow-core" }
 meow-service = { path = "../meow-service" }
+serde_json.workspace = true
 smol.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
-serde_json.workspace = true
 
 [[example]]
 name = "snapshot"
