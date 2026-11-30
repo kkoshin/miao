@@ -19,7 +19,45 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::*;
 use miao_app::{AppBootstrap, MiaoApp, theme};
 use miao_core::MiaoClient;
-use miao_service::{AppSettings, ConnectionMode, InstalledManifest, ServiceController};
+use miao_service::{
+    AppSettings, ConnectionMode, InstalledManifest, ServiceController, ServicePaths,
+};
+
+/// Stage a managed-looking install so the capture shows the same chrome a
+/// normal user sees ("代理" instead of the developer-only "外部" badge).
+fn preview_service(api_url: &str) -> ServiceController {
+    let prefix = std::env::temp_dir().join("miao-snapshot-preview");
+    let paths = ServicePaths::with_prefix(&prefix);
+    let api_port = api_url
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .and_then(|authority| authority.rsplit(':').next())
+        .and_then(|port| port.parse::<u16>().ok())
+        .unwrap_or(9090);
+    let manifest = InstalledManifest {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        core_version: Some("0.30.0".to_string()),
+        installed_at_unix: 0,
+        api_port,
+        mixed_port: 7890,
+    };
+    if let Err(error) = std::fs::create_dir_all(&paths.root) {
+        eprintln!(
+            "could not create preview prefix ({}): {error}",
+            paths.root.display()
+        );
+    } else if let Err(error) = std::fs::write(
+        paths.manifest_path(),
+        serde_json::to_vec_pretty(&manifest).expect("serialize preview manifest"),
+    ) {
+        eprintln!(
+            "could not write preview manifest ({}): {error}",
+            paths.manifest_path().display()
+        );
+    }
+    ServiceController::new(paths, None)
+}
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -79,6 +117,7 @@ fn main() {
         ..TitleBar::window_options()
     };
 
+    let service = preview_service(&api_url);
     let (handle, app) = cx.update(move |cx| {
         gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title("喵～");
@@ -92,14 +131,22 @@ fn main() {
                         ),
                         ..AppSettings::default()
                     },
-                    service: ServiceController::system(),
+                    service: service.clone(),
                     mode: ConnectionMode::Managed,
                     external_url: api_url.clone(),
                     external_secret: None,
                 };
                 cx.new(move |cx| MiaoApp::with_bootstrap(window, cx, bootstrap, initial))
             } else {
-                cx.new(move |cx| MiaoApp::new(window, cx, client, initial))
+                let bootstrap = AppBootstrap {
+                    client: client.clone(),
+                    settings: AppSettings::default(),
+                    service: service.clone(),
+                    mode: ConnectionMode::Managed,
+                    external_url: api_url.clone(),
+                    external_secret: None,
+                };
+                cx.new(move |cx| MiaoApp::with_bootstrap(window, cx, bootstrap, initial))
             }
         })
         .expect("failed to open headless window")
@@ -132,6 +179,12 @@ fn main() {
         cx.update(|cx| {
             app.update(cx, |app, cx| app.seed_traffic(totals, cx));
         });
+    }
+
+    // Let the initial poll finish so the status bar shows a settled timestamp
+    // instead of the transient "刷新中…" state.
+    if !stopped_mode {
+        cx.run_until_parked();
     }
 
     if settings_mode {

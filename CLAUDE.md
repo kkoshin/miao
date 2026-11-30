@@ -211,7 +211,7 @@ Defaults: API `127.0.0.1:9090`, mixed proxy `7890`, TUN/fake-IP. Ports are store
 - **Version pins are load-bearing.** `gpui-kit` is exact-pinned and the toolchain is fixed; after any bump, run `cargo test --workspace`, `cargo run -- --check` and `make snapshot` before trusting the UI.
 - **macOS-only code paths.** `osascript`, `launchctl`, `ifconfig`, `route` and TUN handling are macOS-specific; do not assume portability.
 - **`vendor/core/` and `dist/` are gitignored.** Packaging needs `MIAO_CORE_DIR`, `vendor/core/` or an existing `target/dev-core`; the app/package scripts do not fetch the core.
-- **Packaging is ad-hoc signed.** Public distribution still needs Developer ID, notarization and an arm64 core (README known limitation).
+- **Packaging is ad-hoc signed.** Public distribution still needs Developer ID, notarization and an arm64 core (`docs/DEVELOPMENT.md` known limitation).
 - **Tests must not require root.** Use `--prefix`, `--skip-launchctl`, fake core executables and `MIAO_SETTINGS_PATH` for isolation.
 - **Privacy/product constraints:** don't display `/connections` targets or browsing history; the settings window may show the installed subscription address (root-owned file first, user-cached mirror as fallback), but don't surface it elsewhere; don't render emoji flags (use `HK`/`TW`/`JP` badges); quota is a subscription-refresh snapshot, not live usage, and unknown quota text is shown verbatim.
 
