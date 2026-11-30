@@ -205,6 +205,67 @@ pub fn write_subscription_url(path: &Path, url: &str) -> Result<(), ServiceError
     Ok(())
 }
 
+/// Accept a plain http(s) subscription URL or a `clash://install-config`
+/// link, which many providers hand out for one-click import. Returns the
+/// plain URL that the installer stores and downloads.
+pub fn normalize_subscription_url(input: &str) -> Result<String, ServiceError> {
+    let input = input.trim();
+    let url = match input.strip_prefix("clash://install-config") {
+        Some(rest) => {
+            let query = rest
+                .strip_prefix('?')
+                .or_else(|| rest.strip_prefix("/?"))
+                .ok_or_else(|| {
+                    ServiceError::Subscription("Clash 导入链接缺少订阅参数".to_string())
+                })?;
+            let value = query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("url="))
+                .ok_or_else(|| {
+                    ServiceError::Subscription("Clash 导入链接缺少 url 参数".to_string())
+                })?;
+            percent_decode(value)?
+        }
+        None => input.to_string(),
+    };
+    validate_subscription_url(&url)?;
+    Ok(url)
+}
+
+fn percent_decode(input: &str) -> Result<String, ServiceError> {
+    fn invalid() -> ServiceError {
+        ServiceError::Subscription("Clash 导入链接的 url 编码无效".to_string())
+    }
+
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = bytes.get(index + 1).and_then(|byte| hex_digit(*byte));
+            let low = bytes.get(index + 2).and_then(|byte| hex_digit(*byte));
+            let (Some(high), Some(low)) = (high, low) else {
+                return Err(invalid());
+            };
+            decoded.push(high * 16 + low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).map_err(|_| invalid())
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 pub fn validate_subscription_url(url: &str) -> Result<(), ServiceError> {
     let url = url.trim();
     if url.is_empty() {
@@ -386,6 +447,33 @@ mod tests {
         assert!(validate_subscription_url("https://example.test/a b").is_err());
         assert!(validate_subscription_url("file:///etc/passwd").is_err());
         assert!(validate_subscription_url("").is_err());
+    }
+
+    #[test]
+    fn normalizes_clash_install_links() {
+        assert_eq!(
+            normalize_subscription_url(
+                "clash://install-config?url=https%3A%2F%2Fexample.test%2Fsub%3Ftoken%3Dabc"
+            )
+            .expect("normalized"),
+            "https://example.test/sub?token=abc"
+        );
+        assert_eq!(
+            normalize_subscription_url(
+                "clash://install-config/?url=https%3A%2F%2Fexample.test%2Fsub"
+            )
+            .expect("normalized"),
+            "https://example.test/sub"
+        );
+        assert_eq!(
+            normalize_subscription_url("https://example.test/sub").expect("unchanged"),
+            "https://example.test/sub"
+        );
+        assert!(normalize_subscription_url("clash://install-config?name=x").is_err());
+        assert!(
+            normalize_subscription_url("clash://install-config?url=file%3A%2F%2F%2Fetc%2Fpasswd")
+                .is_err()
+        );
     }
 
     #[test]

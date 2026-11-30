@@ -61,7 +61,7 @@ impl MiaoApp {
         let (mode_title, mode_desc) = match self.mode {
             ConnectionMode::Managed => (
                 "代理 · 内置内核",
-                "由 miao 安装并管理内置 meow 内核；订阅、系统代理和内核更新都在应用内完成。",
+                "由 miao 安装并管理内置 meow 内核；订阅、直连规则和内核更新都在应用内完成。",
             ),
             ConnectionMode::External => (
                 "外部 · 开发模式",

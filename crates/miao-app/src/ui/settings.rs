@@ -7,7 +7,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     notification::Notification,
     radio::{Radio, RadioGroup},
     spinner::Spinner,
@@ -18,8 +18,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use miao_service::{
-    AgentGrant, AgentScope, AuditEntry, ServiceState, SubscriptionStatus, now_unix_ms,
-    read_audit_tail, user_data_dir,
+    AgentGrant, AgentScope, AuditEntry, ServiceState, SubscriptionStatus,
+    normalize_subscription_url, now_unix_ms, read_audit_tail, user_data_dir,
 };
 
 use crate::app::{MiaoApp, short_error};
@@ -27,7 +27,9 @@ use crate::app::{MiaoApp, short_error};
 pub struct SettingsWindow {
     app: Entity<MiaoApp>,
     subscription_input: Entity<InputState>,
+    replace_error: Option<String>,
     _app_observer: Subscription,
+    _input_subscription: Subscription,
 }
 
 struct SettingsData {
@@ -50,13 +52,23 @@ struct SettingsData {
 
 impl SettingsWindow {
     fn new(app: Entity<MiaoApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let subscription_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://… 订阅地址"));
+        let subscription_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("粘贴 Clash / Clash Verge 订阅链接"));
+        let input_subscription = cx.subscribe_in(&subscription_input, window, {
+            move |this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) && this.replace_error.is_some() {
+                    this.replace_error = None;
+                    cx.notify();
+                }
+            }
+        });
         let _app_observer = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
             subscription_input,
+            replace_error: None,
             _app_observer,
+            _input_subscription: input_subscription,
         }
     }
 
@@ -124,7 +136,7 @@ impl SettingsWindow {
             ServiceState::ManagedStopped { .. } => {
                 (IconName::TriangleAlert, "代理未开启", theme.warning)
             }
-            ServiceState::NotInstalled => (IconName::HardDrive, "开始使用", theme.warning),
+            ServiceState::NotInstalled => (IconName::HardDrive, "开始使用", theme.primary),
             ServiceState::Failed { .. } => (IconName::TriangleAlert, "检查失败", theme.danger),
         };
         let subtitle = status_subtitle(data);
@@ -391,15 +403,18 @@ impl SettingsWindow {
                             .text_xs()
                             .line_height(relative(1.5))
                             .text_color(theme.muted_foreground.opacity(0.7))
-                            .child("输入新地址并应用后，会重新下载订阅、生成配置并重启后台内核。"),
+                            .child("输入新的订阅链接并应用后，会重新下载订阅、生成配置并重启后台内核。"),
                     )
                     .child(
                         h_flex()
                             .gap_2()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .child(Input::new(&self.subscription_input).h(px(34.))),
+                                div().flex_1().child(
+                                    Input::new(&self.subscription_input)
+                                        .h(px(34.))
+                                        .cleanable(true)
+                                        .aria_label("订阅地址"),
+                                ),
                             )
                             .child(
                                 Button::new("replace-subscription")
@@ -414,10 +429,47 @@ impl SettingsWindow {
                                             .value()
                                             .trim()
                                             .to_string();
+                                        let url = if url.is_empty() {
+                                            this.replace_error =
+                                                Some("请先粘贴 Clash 订阅链接".to_string());
+                                            cx.notify();
+                                            return;
+                                        } else {
+                                            match normalize_subscription_url(&url) {
+                                                Ok(url) => url,
+                                                Err(error) => {
+                                                    this.replace_error =
+                                                        Some(short_error(&error.to_string()));
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                            }
+                                        };
+                                        this.replace_error = None;
                                         this.app.update(cx, |app, cx| {
                                             app.install_managed_with(url, window, cx);
                                         });
                                     })),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .when(self.replace_error.is_some(), |this| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .line_height(relative(1.4))
+                                        .text_color(theme.danger)
+                                        .child(self.replace_error.clone().unwrap_or_default()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .line_height(relative(1.5))
+                                    .text_color(theme.muted_foreground.opacity(0.7))
+                                    .child("支持 Clash / Clash Verge / ClashX 链接；地址只保存在本机。"),
                             ),
                     ),
             )
@@ -435,7 +487,7 @@ impl SettingsWindow {
                     .child(
                         Icon::new(IconName::HardDrive)
                             .size_6()
-                            .text_color(theme.warning),
+                            .text_color(theme.primary),
                     )
                     .child(div().text_lg().font_semibold().child("开始使用")),
             )
@@ -444,35 +496,37 @@ impl SettingsWindow {
                     .text_sm()
                     .line_height(relative(1.5))
                     .text_color(theme.muted_foreground)
-                    .child("粘贴订阅地址并开启代理；首次开启需要输入一次 Mac 管理员密码。"),
+                    .child("粘贴 Clash 订阅链接即可安装内置内核并开启。"),
             )
             .child(
                 v_flex()
                     .gap_2()
-                    .child(field_label(theme, "订阅地址"))
-                    .child(Input::new(&self.subscription_input).h(px(34.)))
                     .child(
-                        h_flex().gap_2().items_center().child(
-                            Button::new("install-managed")
-                                .primary()
-                                .small()
-                                .label("开启代理")
-                                .loading(data.busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let url =
-                                        this.subscription_input.read(cx).value().trim().to_string();
-                                    this.app.update(cx, |app, cx| {
-                                        app.install_managed_with(url, window, cx);
-                                    });
-                                })),
-                        ),
+                        Input::new(&self.subscription_input)
+                            .h(px(34.))
+                            .cleanable(true)
+                            .aria_label("订阅地址"),
+                    )
+                    .child(
+                        Button::new("install-managed")
+                            .primary()
+                            .w_full()
+                            .label("安装并开启")
+                            .loading(data.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let url =
+                                    this.subscription_input.read(cx).value().trim().to_string();
+                                this.app.update(cx, |app, cx| {
+                                    app.install_managed_with(url, window, cx);
+                                });
+                            })),
                     )
                     .child(
                         div()
                             .text_xs()
                             .line_height(relative(1.5))
                             .text_color(theme.muted_foreground.opacity(0.75))
-                            .child("默认以 TUN 接管系统流量，订阅每 24 小时自动更新。"),
+                            .child("支持 Clash 订阅格式；首次开启会安装后台服务，需要一次 Mac 管理员授权。"),
                     ),
             );
 
@@ -1041,8 +1095,8 @@ fn status_subtitle(data: &SettingsData) -> String {
                 .filter(|mode| !mode.trim().is_empty())
                 .map(mode_label);
             match mode {
-                Some(mode) => format!("内置内核 {version} · {mode}"),
-                None => format!("内置内核 {version}"),
+                Some(mode) => format!("内置内核 {version} · TUN · {mode}"),
+                None => format!("内置内核 {version} · TUN"),
             }
         }
         ServiceState::ManagedStopped { .. } => format!(
@@ -1052,7 +1106,7 @@ fn status_subtitle(data: &SettingsData) -> String {
                 .map(display_version)
                 .unwrap_or_else(|| "未知版本".to_string())
         ),
-        ServiceState::NotInstalled => "填写订阅地址即可开始使用".to_string(),
+        ServiceState::NotInstalled => "粘贴订阅链接，一键安装并开启".to_string(),
         ServiceState::Failed { message } => message.clone(),
     }
 }

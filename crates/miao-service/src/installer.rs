@@ -17,8 +17,8 @@ use crate::service::{
     DEFAULT_API_PORT, InstalledManifest, core_version, is_root, launchctl, port_open, probe_api,
 };
 use crate::subscription::{
-    SubscriptionQuota, build_subscription_config, download_subscription, validate_subscription_url,
-    write_subscription_url,
+    SubscriptionQuota, build_subscription_config, download_subscription,
+    normalize_subscription_url, validate_subscription_url, write_subscription_url,
 };
 use crate::validate::validate_config;
 
@@ -112,6 +112,14 @@ pub fn write_install_request(request: &InstallRequest) -> Result<PathBuf, Servic
     Ok(path)
 }
 
+fn normalize_request(request: &InstallRequest) -> Result<InstallRequest, ServiceError> {
+    let mut normalized = request.clone();
+    if let Some(url) = &normalized.subscription_url {
+        normalized.subscription_url = Some(normalize_subscription_url(url)?);
+    }
+    Ok(normalized)
+}
+
 pub fn install(
     paths: &ServicePaths,
     bundle: &BundlePaths,
@@ -119,6 +127,8 @@ pub fn install(
     dry_run: bool,
     skip_launchctl: bool,
 ) -> Result<InstallOutcome, ServiceError> {
+    let normalized = normalize_request(request)?;
+    let request = &normalized;
     request.validate()?;
 
     let system = paths.root == ServicePaths::system().root;

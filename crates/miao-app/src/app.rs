@@ -17,8 +17,8 @@ use gpui_kit::*;
 use miao_core::{MiaoClient, Model, Snapshot};
 use miao_service::{
     AppSettings, ConnectionMode, InstallRequest, InstalledManifest, ServiceController,
-    ServiceState, SubscriptionQuota, SubscriptionStatus, core_version, read_subscription_url,
-    run_as_admin, validate_subscription_url, write_install_request,
+    ServiceState, SubscriptionQuota, SubscriptionStatus, core_version, normalize_subscription_url,
+    read_subscription_url, run_as_admin, validate_subscription_url, write_install_request,
 };
 
 use crate::ui::node_list::{NodeListDelegate, split_pending};
@@ -109,8 +109,10 @@ impl MiaoApp {
         // Expose the virtualized node list to keyboard navigation.
         node_list.read(cx).focus_handle(cx).tab_stop(true);
 
-        let subscription_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://… 订阅地址"));
+        let subscription_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("粘贴 Clash / Clash Verge 订阅链接"));
+
+        let managed_installed = bootstrap.service.managed_installed();
 
         let bundled_core_version = bootstrap
             .service
@@ -136,6 +138,22 @@ impl MiaoApp {
                     {
                         this.switch_node(row.name, window, cx);
                     }
+                }
+            }),
+            cx.subscribe_in(&subscription_input, window, {
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        if this.setup_error.is_some() {
+                            this.setup_error = None;
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. }
+                        if !this.subscription_input.read(cx).value().trim().is_empty() =>
+                    {
+                        this.install_managed(window, cx);
+                    }
+                    _ => {}
                 }
             }),
         ];
@@ -177,6 +195,9 @@ impl MiaoApp {
         app.sync_list(cx);
         app.restart_polling(cx);
         app.start_status_polling(cx);
+        if !managed_installed {
+            window.focus(&app.subscription_input.read(cx).focus_handle(cx), cx);
+        }
         app
     }
 
@@ -305,6 +326,30 @@ impl MiaoApp {
         self.install_managed_with(subscription, window, cx);
     }
 
+    pub(crate) fn paste_subscription(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        let text = text.trim();
+        if text.is_empty() {
+            window.push_notification(
+                Notification::info("剪贴板里没有文字").title("粘贴订阅链接"),
+                cx,
+            );
+            return;
+        }
+
+        // Providers often hand out `clash://install-config?url=...` links for
+        // one-click import; show the plain URL in the field.
+        let value = normalize_subscription_url(text).unwrap_or_else(|_| text.to_string());
+        self.subscription_input.update(cx, |input, cx| {
+            input.set_value(value, window, cx);
+        });
+        self.setup_error = None;
+        cx.notify();
+    }
+
     pub(crate) fn install_managed_with(
         &mut self,
         subscription: String,
@@ -315,13 +360,20 @@ impl MiaoApp {
             return;
         }
 
-        if subscription.is_empty() {
-            window.push_notification(
-                Notification::error("请先填写订阅地址").title("无法开启代理"),
-                cx,
-            );
+        if subscription.trim().is_empty() {
+            self.setup_error = Some("请先粘贴 Clash 订阅链接".to_string());
+            cx.notify();
             return;
         }
+
+        let subscription = match normalize_subscription_url(&subscription) {
+            Ok(url) => url,
+            Err(error) => {
+                self.setup_error = Some(short_error(&error.to_string()));
+                cx.notify();
+                return;
+            }
+        };
 
         let Some(bundle) = self.service.bundle.clone() else {
             window.push_notification(
@@ -771,7 +823,7 @@ impl MiaoApp {
             ),
             ServiceState::ManagedRunning { .. } => "等待代理数据".to_string(),
             ServiceState::ManagedStopped { .. } => String::new(),
-            ServiceState::NotInstalled => "内置内核尚未安装".to_string(),
+            ServiceState::NotInstalled => "粘贴订阅链接，一键安装并开启".to_string(),
             ServiceState::Failed { message } => message.clone(),
         }
     }
@@ -1004,6 +1056,14 @@ impl MiaoApp {
         self.fetching = false;
         self.model.mark_disconnected(message);
         self.sync_list(cx);
+        cx.notify();
+    }
+
+    /// Seed the subscription field for the offscreen snapshot example.
+    pub fn preview_subscription(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.subscription_input.update(cx, |input, cx| {
+            input.set_value(url, window, cx);
+        });
         cx.notify();
     }
 

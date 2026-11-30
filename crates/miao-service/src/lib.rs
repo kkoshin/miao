@@ -41,7 +41,7 @@ pub use service::{
 pub use settings::{AppSettings, ConnectionMode};
 pub use subscription::{
     DownloadedSubscription, SubscriptionQuota, SubscriptionStatus, download_subscription,
-    parse_subscription_userinfo, read_subscription_url, reconfigure, update_subscription,
-    validate_subscription_url, write_options, write_options_file,
+    normalize_subscription_url, parse_subscription_userinfo, read_subscription_url, reconfigure,
+    update_subscription, validate_subscription_url, write_options, write_options_file,
 };
 pub use validate::validate_config;

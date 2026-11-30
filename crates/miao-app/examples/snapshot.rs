@@ -9,6 +9,8 @@
 //!   cargo run -p miao-app --features snapshot --example snapshot \
 //!       -- http://127.0.0.1:9090 settings.png settings
 //!   cargo run -p miao-app --features snapshot --example snapshot \
+//!       -- http://127.0.0.1:9090 onboarding.png onboarding
+//!   cargo run -p miao-app --features snapshot --example snapshot \
 //!       -- http://127.0.0.1:9090 stopped.png stopped
 //!   cargo run -p miao-app --features snapshot --example snapshot \
 //!       -- http://127.0.0.1:9090 about.png about
@@ -60,6 +62,14 @@ fn preview_service(api_url: &str) -> ServiceController {
     ServiceController::new(paths, None)
 }
 
+/// A fresh prefix with no manifest or launchd plists, so the first-run card
+/// renders exactly as it does on a new machine.
+fn preview_fresh_service() -> ServiceController {
+    let prefix = std::env::temp_dir().join("miao-snapshot-onboarding");
+    let _ = std::fs::remove_dir_all(&prefix);
+    ServiceController::new(ServicePaths::with_prefix(&prefix), None)
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let api_url = args
@@ -68,11 +78,15 @@ fn main() {
     let output = args.next().unwrap_or_else(|| "snapshot.png".to_string());
     let mut preview_group = None;
     let mut settings_mode = false;
+    let mut onboarding_mode = false;
+    let mut filled_mode = false;
     let mut stopped_mode = false;
     let mut about_mode = false;
     for arg in args {
         match arg.as_str() {
             "settings" => settings_mode = true,
+            "onboarding" => onboarding_mode = true,
+            "filled" => filled_mode = true,
             "stopped" => stopped_mode = true,
             "about" => about_mode = true,
             _ => preview_group = Some(arg),
@@ -80,7 +94,7 @@ fn main() {
     }
 
     let client = Arc::new(MiaoClient::new(api_url.clone()).expect("valid meow API URL"));
-    let (initial, initial_error) = if stopped_mode {
+    let (initial, initial_error) = if stopped_mode || onboarding_mode {
         (None, None)
     } else {
         match client.fetch_snapshot() {
@@ -94,7 +108,7 @@ fn main() {
             }
         }
     };
-    let traffic = if stopped_mode {
+    let traffic = if stopped_mode || onboarding_mode {
         None
     } else {
         client.connections_totals().ok()
@@ -120,7 +134,11 @@ fn main() {
         ..TitleBar::window_options()
     };
 
-    let service = preview_service(&api_url);
+    let service = if onboarding_mode {
+        preview_fresh_service()
+    } else {
+        preview_service(&api_url)
+    };
     let (handle, app) = cx.update(move |cx| {
         gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title("喵～");
@@ -166,6 +184,19 @@ fn main() {
         cx.update(|cx| {
             app.update(cx, |app, cx| app.preview_stopped(Some(manifest), cx));
         });
+    }
+
+    if onboarding_mode && filled_mode {
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.preview_subscription(
+                    "https://example.test/api/v1/client/subscribe?token=preview",
+                    window,
+                    cx,
+                );
+            });
+        })
+        .expect("failed to seed the subscription field");
     }
 
     if let Some(message) = initial_error {

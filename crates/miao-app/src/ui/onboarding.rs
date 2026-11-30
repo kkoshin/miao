@@ -51,7 +51,7 @@ impl MiaoApp {
             ServiceState::ManagedStopped { .. } => {
                 (IconName::TriangleAlert, "代理未开启", theme.warning)
             }
-            ServiceState::NotInstalled => (IconName::HardDrive, "开始使用", theme.warning),
+            ServiceState::NotInstalled => (IconName::HardDrive, "开始使用", theme.primary),
             ServiceState::Failed { .. } => (IconName::TriangleAlert, "检查失败", theme.danger),
         };
 
@@ -107,34 +107,66 @@ impl MiaoApp {
                 )
             })
             .when(!managed_installed, |this| {
+                let has_value = !self.subscription_input.read(cx).value().trim().is_empty();
+                let mut input = Input::new(&self.subscription_input)
+                    .h(px(34.))
+                    .cleanable(true)
+                    .aria_label("订阅地址")
+                    .prefix(
+                        Icon::new(IconName::Globe)
+                            .size_4()
+                            .text_color(theme.muted_foreground),
+                    );
+                if !has_value {
+                    input = input.suffix(
+                        Button::new("paste-subscription")
+                            .ghost()
+                            .small()
+                            .h(px(26.))
+                            .label("粘贴")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.paste_subscription(window, cx);
+                            })),
+                    );
+                }
                 this.child(
                     v_flex()
                         .gap_2()
+                        .child(input)
                         .child(
                             div()
                                 .text_xs()
-                                .font_medium()
+                                .line_height(relative(1.5))
                                 .text_color(theme.muted_foreground)
-                                .child("订阅地址"),
-                        )
-                        .child(Input::new(&self.subscription_input).h(px(34.)))
-                        .child(
-                            h_flex().gap_2().items_center().child(
-                                Button::new("install-managed")
-                                    .primary()
-                                    .small()
-                                    .label("开启代理")
-                                    .loading(self.setup_busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.install_managed(window, cx);
-                                    })),
-                            ),
+                                .child("支持 Clash 订阅格式，Clash Verge / ClashX 的链接可直接粘贴；地址只保存在本机，每 24 小时自动更新。"),
                         )
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground.opacity(0.75))
-                                .child("首次开启需要输入一次 Mac 管理员密码；默认开启全局代理。"),
+                            Button::new("install-managed")
+                                .primary()
+                                .w_full()
+                                .label("安装并开启")
+                                .loading(self.setup_busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.install_managed(window, cx);
+                                })),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .line_height(relative(1.5))
+                                        .text_color(theme.muted_foreground.opacity(0.75))
+                                        .child("首次开启会安装后台服务，需要一次 Mac 管理员授权。"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .line_height(relative(1.5))
+                                        .text_color(theme.muted_foreground.opacity(0.75))
+                                        .child("开启后 TUN 接管流量，按规则分流，无需设置系统代理。"),
+                                ),
                         ),
                 )
             })

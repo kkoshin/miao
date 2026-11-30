@@ -155,7 +155,7 @@ impl MiaoApp {
                         .text_xs()
                         .line_height(relative(1.5))
                         .text_color(theme.muted_foreground.opacity(0.8))
-                        .child("断开连接会停止内置内核并关闭系统代理，下次开启需要管理员授权。"),
+                        .child("断开连接会停止内置内核并撤销 TUN 接管，所有 App 恢复直连；下次开启需要管理员授权。"),
                 );
             }
 
