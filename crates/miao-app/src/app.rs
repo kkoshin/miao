@@ -612,6 +612,13 @@ impl MiaoApp {
         self.requires_setup() || self.model.snapshot.is_none()
     }
 
+    /// The settings window only has real content once the managed core is
+    /// installed; before that it repeats the onboarding card, so its entry
+    /// point stays hidden.
+    pub(crate) fn settings_available(&self) -> bool {
+        self.service.managed_installed()
+    }
+
     /// The stop action is only offered while the managed proxy is running.
     pub(crate) fn can_stop_proxy(&self) -> bool {
         self.mode == ConnectionMode::Managed

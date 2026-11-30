@@ -63,17 +63,19 @@ impl MiaoApp {
                                 ),
                         )
                     })
-                    .child(
-                        Button::new("service")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Settings)
-                            .tooltip("设置")
-                            .accessibility_label("设置")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings(window, cx);
-                            })),
-                    ),
+                    .when(self.settings_available(), |this| {
+                        this.child(
+                            Button::new("service")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Settings)
+                                .tooltip("设置")
+                                .accessibility_label("设置")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings(window, cx);
+                                })),
+                        )
+                    }),
             )
     }
 
