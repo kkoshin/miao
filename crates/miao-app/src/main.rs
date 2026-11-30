@@ -11,8 +11,6 @@ use miao_service::{
 };
 use tracing_subscriber::EnvFilter;
 
-gpui_kit::actions!(miao_app, [Quit]);
-
 const DEFAULT_API_URL: &str = "http://127.0.0.1:9090";
 
 fn main() {
@@ -35,19 +33,13 @@ fn run() -> Result<()> {
     let bootstrap = build_bootstrap(&cli, settings, service)?;
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(miao_app::assets::MiaoAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::install(cx);
+            miao_app::app_menu::init(cx);
             cx.set_quit_mode(QuitMode::LastWindowClosed);
-
-            cx.bind_keys([
-                #[cfg(target_os = "macos")]
-                KeyBinding::new("cmd-q", Quit, None),
-                #[cfg(not(target_os = "macos"))]
-                KeyBinding::new("alt-f4", Quit, None),
-            ]);
-            cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+            cx.set_menus(miao_app::app_menu::menus());
 
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, size(px(900.), px(720.)), cx)),

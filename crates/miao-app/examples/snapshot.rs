@@ -10,14 +10,15 @@
 //!       -- http://127.0.0.1:9090 settings.png settings
 //!   cargo run -p miao-app --features snapshot --example snapshot \
 //!       -- http://127.0.0.1:9090 stopped.png stopped
+//!   cargo run -p miao-app --features snapshot --example snapshot \
+//!       -- http://127.0.0.1:9090 about.png about
 
 use std::sync::Arc;
 
-use gpui_kit::assets::Assets;
 use gpui_kit::component::TitleBar;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::*;
-use miao_app::{AppBootstrap, MiaoApp, theme};
+use miao_app::{AppBootstrap, MiaoApp, MiaoAssets, theme};
 use miao_core::MiaoClient;
 use miao_service::{
     AppSettings, ConnectionMode, InstalledManifest, ServiceController, ServicePaths,
@@ -68,10 +69,12 @@ fn main() {
     let mut preview_group = None;
     let mut settings_mode = false;
     let mut stopped_mode = false;
+    let mut about_mode = false;
     for arg in args {
         match arg.as_str() {
             "settings" => settings_mode = true,
             "stopped" => stopped_mode = true,
+            "about" => about_mode = true,
             _ => preview_group = Some(arg),
         }
     }
@@ -99,7 +102,7 @@ fn main() {
 
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
-        Arc::new(Assets),
+        Arc::new(MiaoAssets),
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(|cx| {
@@ -203,9 +206,14 @@ fn main() {
         cx.run_until_parked();
     }
 
-    let capture = if settings_mode {
+    if about_mode {
+        cx.update(miao_app::preview_about);
+        cx.run_until_parked();
+    }
+
+    let capture = if settings_mode || about_mode {
         cx.update(|cx| cx.windows().into_iter().find(|window| *window != handle))
-            .expect("settings window was not created")
+            .expect("secondary window was not created")
     } else {
         handle
     };

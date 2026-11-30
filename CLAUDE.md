@@ -73,7 +73,7 @@ cargo run -p miao-service --bin miaoctl -- validate \
 make bundle      # scripts/package-macos.sh -> dist/Miao.app (ad-hoc signed)
 make snapshot    # GPUI Metal offscreen render of the live UI -> /tmp/miao.png
 cargo run -p miao-app --features snapshot --example snapshot -- \
-  http://127.0.0.1:9090 /tmp/miao.png [group]
+  http://127.0.0.1:9090 /tmp/miao.png [group|settings|stopped|about]
 ```
 
 The snapshot example uses GPUI's headless Metal renderer, so it needs no Screen Recording permission. It fetches a live snapshot from the API.
@@ -113,6 +113,8 @@ Keep domain logic out of `miao-app`: the UI must stay a thin renderer over `miao
 ### Startup and UI data flow
 
 `crates/miao-app/src/main.rs` parses the small CLI, loads `AppSettings`, creates `ServiceController::system()`, discovers bundled resources, installs the embedded theme, and opens the gpui-kit window. Managed mode is the default; external mode exists only for development.
+
+`app_menu::init` binds the app-level actions (About, hide, show all, quit) and the menu bar installed by `app_menu::menus`. The standalone About window (`ui/about.rs`) shows the version, build time and git commit captured by `crates/miao-app/build.rs` at compile time; `assets::MiaoAssets` serves gpui-kit's icon catalog plus the embedded app icon.
 
 Inside `app.rs`, `MiaoApp` owns the client, model, settings, service controller and all foreground task handles:
 
@@ -208,6 +210,8 @@ Defaults: API `127.0.0.1:9090`, mixed proxy `7890`, TUN/fake-IP. Ports are store
 - **Stop jobs before replacing binaries**, and wait for the configured API/mixed ports (default 9090/7890) to be free. Installation tolerates a 60-second core startup window and reports the log tail on failure.
 - **Subscription downloads prefer IPv4 and retry** because some networks complete the TCP/TLS handshake over IPv6 but never deliver data. Do not "simplify" the resolver or retries away.
 - **No tokio.** `ureq` is synchronous and must stay on GPUI background tasks; never call it from the render thread.
+- **GPUI's `svg()` paints an alpha mask tinted by `text_color`**, not the file's own colors. Multicolor artwork such as the app icon must use `img()` with an embedded PNG through `assets::MiaoAssets`.
+- **Menu actions dispatch inside the target window's update.** A global `App::on_action` listener must `cx.defer` before touching a window (a nested `window.update` fails with "window not found") or opening another window.
 - **Version pins are load-bearing.** `gpui-kit` is exact-pinned and the toolchain is fixed; after any bump, run `cargo test --workspace`, `cargo run -- --check` and `make snapshot` before trusting the UI.
 - **macOS-only code paths.** `osascript`, `launchctl`, `ifconfig`, `route` and TUN handling are macOS-specific; do not assume portability.
 - **`vendor/core/` and `dist/` are gitignored.** Packaging needs `MIAO_CORE_DIR`, `vendor/core/` or an existing `target/dev-core`; the app/package scripts do not fetch the core.
