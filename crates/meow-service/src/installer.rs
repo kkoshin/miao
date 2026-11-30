@@ -17,7 +17,7 @@ use crate::service::{
     DEFAULT_API_PORT, InstalledManifest, core_version, is_root, launchctl, port_open, probe_api,
 };
 use crate::subscription::{
-    build_subscription_config, download_subscription, validate_subscription_url,
+    SubscriptionQuota, build_subscription_config, download_subscription, validate_subscription_url,
     write_subscription_url,
 };
 use crate::validate::validate_config;
@@ -143,7 +143,7 @@ pub fn install(
     }
 
     let options = request.config_options();
-    let config = build_config_bytes(request, &options)?;
+    let (config, quota) = build_config_bytes(request, &options)?;
     validate_bytes(paths, bundle, &config)?;
     let config_changed = fs::read(paths.config_path())
         .map(|old| old != config)
@@ -182,6 +182,16 @@ pub fn install(
         mixed_port: request.mixed_port,
     };
     write_json(&paths.manifest_path(), &manifest, 0o644)?;
+    match &quota {
+        // Best effort: quota display must not fail the installation.
+        Some(quota) => {
+            let _ = quota.write(&paths.quota_path());
+        }
+        None => {
+            // Do not keep a previous provider's usage around.
+            let _ = fs::remove_file(paths.quota_path());
+        }
+    }
 
     Ok(InstallOutcome {
         dry_run: false,
@@ -308,17 +318,20 @@ pub fn stop(paths: &ServicePaths) -> Result<(), ServiceError> {
 fn build_config_bytes(
     request: &InstallRequest,
     options: &ConfigOptions,
-) -> Result<Vec<u8>, ServiceError> {
+) -> Result<(Vec<u8>, Option<SubscriptionQuota>), ServiceError> {
     if let Some(path) = &request.config_file {
         let source = fs::read(path)?;
-        return build_subscription_config(&source, options);
+        return Ok((build_subscription_config(&source, options)?, None));
     }
     let url = request
         .subscription_url
         .as_ref()
         .ok_or_else(|| ServiceError::Installer("缺少订阅地址".to_string()))?;
     let subscription = download_subscription(url)?;
-    build_subscription_config(&subscription, options)
+    Ok((
+        build_subscription_config(&subscription.bytes, options)?,
+        subscription.quota,
+    ))
 }
 
 fn validate_file_config(

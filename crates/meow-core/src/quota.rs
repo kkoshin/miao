@@ -110,6 +110,88 @@ impl Quota {
             && self.remaining_raw.is_none()
             && self.expiry_raw.is_none()
     }
+
+    /// Build a quota from the `subscription-userinfo` header that Clash-style
+    /// subscriptions send (`upload=…; download=…; total=…; expire=…`), for
+    /// providers that do not embed quota info nodes in their configuration.
+    pub fn from_subscription_usage(
+        upload: u64,
+        download: u64,
+        total: u64,
+        expire_unix: Option<i64>,
+    ) -> Self {
+        Self::from_subscription_usage_at(
+            upload,
+            download,
+            total,
+            expire_unix,
+            Local::now().date_naive(),
+        )
+    }
+
+    /// Date-injectable variant used by tests.
+    pub fn from_subscription_usage_at(
+        upload: u64,
+        download: u64,
+        total: u64,
+        expire_unix: Option<i64>,
+        today: NaiveDate,
+    ) -> Self {
+        let mut quota = Quota::default();
+
+        if total == 0 {
+            // Clash clients treat a zero total as unlimited.
+            quota.remaining_raw = Some("不限".to_string());
+        } else {
+            let used = upload.saturating_add(download);
+            quota.remaining = Some(amount_from_bytes(total.saturating_sub(used)));
+        }
+
+        match expire_unix {
+            Some(timestamp) if timestamp > 0 => {
+                if let Some(datetime) =
+                    chrono::DateTime::<chrono::Utc>::from_timestamp(timestamp, 0)
+                {
+                    let date = datetime.with_timezone(&Local).date_naive();
+                    let normalized = date.format("%Y-%m-%d").to_string();
+                    quota.expiry = Some(Expiry::Date(ExpiryDate {
+                        normalized: normalized.clone(),
+                        days_left: (date - today).num_days(),
+                    }));
+                    quota.expiry_raw = Some(normalized);
+                }
+            }
+            Some(_) => {
+                quota.expiry = Some(Expiry::LongTerm);
+                quota.expiry_raw = Some("长期有效".to_string());
+            }
+            None => {}
+        }
+
+        quota
+    }
+}
+
+fn amount_from_bytes(bytes: u64) -> TrafficAmount {
+    const UNITS: &[(&str, f64)] = &[
+        ("TB", 1_099_511_627_776.0),
+        ("GB", 1_073_741_824.0),
+        ("MB", 1_048_576.0),
+        ("KB", 1024.0),
+    ];
+    for (unit, divisor) in UNITS {
+        let value = bytes as f64 / divisor;
+        if value >= 0.995 {
+            return TrafficAmount {
+                value: (value * 100.0).round() / 100.0,
+                unit: unit.to_string(),
+            };
+        }
+    }
+    TrafficAmount {
+        value: bytes as f64,
+        unit: "B".to_string(),
+    }
 }
 
 /// A traffic amount as printed by the subscription, e.g. `4.5 GB`.
@@ -730,6 +812,30 @@ mod tests {
             .to_string(),
             "4 GB"
         );
+    }
+
+    #[test]
+    fn builds_quota_from_subscription_userinfo() {
+        // 300 GiB total, ~1.48 GiB used; one-month expiry header.
+        let quota = Quota::from_subscription_usage_at(
+            842_603_532,
+            741_656_272,
+            322_122_547_200,
+            Some(1_798_518_391),
+            date(2026, 11, 30),
+        );
+        let remaining = quota.remaining.expect("remaining amount");
+        assert_eq!(remaining.unit, "GB");
+        assert!((remaining.value - 298.52).abs() < 0.01);
+        assert!(matches!(quota.expiry, Some(Expiry::Date(_))));
+    }
+
+    #[test]
+    fn zero_total_and_expiry_header_mean_unlimited() {
+        let quota = Quota::from_subscription_usage_at(0, 0, 0, Some(0), date(2026, 11, 30));
+        assert!(quota.remaining.is_none());
+        assert_eq!(quota.remaining_raw.as_deref(), Some("不限"));
+        assert_eq!(quota.expiry, Some(Expiry::LongTerm));
     }
 
     #[test]

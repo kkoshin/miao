@@ -85,6 +85,11 @@ impl ServicePaths {
         self.root.join("last-update.json")
     }
 
+    /// Usage snapshot extracted from the subscription response headers.
+    pub fn quota_path(&self) -> PathBuf {
+        self.root.join("quota.json")
+    }
+
     pub fn main_log_path(&self) -> PathBuf {
         self.log_dir().join("meow.log")
     }

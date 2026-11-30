@@ -13,10 +13,7 @@ use crate::ui::common::{chain_arrow, chain_chip, latency_pill, small_divider};
 
 impl MeowApp {
     pub(crate) fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.show_setup {
-            return self.render_service_panel(cx);
-        }
-        if self.requires_setup() || self.model.snapshot.is_none() {
+        if self.showing_onboarding() {
             return self.render_onboarding(cx);
         }
 
@@ -151,7 +148,7 @@ impl MeowApp {
                             .flex_shrink_0()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child(count_label.clone()),
+                            .child(count_label),
                     )
                     .child(div().flex_1())
                     .child(
@@ -219,24 +216,12 @@ impl MeowApp {
                     .child(latency_pill(leaf_latency, testing, theme)),
             )
             .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.search_input)
-                                .h(px(34.))
-                                .prefix(Icon::new(IconName::Search).small())
-                                .cleanable(true),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_color(theme.muted_foreground.opacity(0.75))
-                            .child(count_label),
-                    ),
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.search_input)
+                        .h(px(34.))
+                        .prefix(Icon::new(IconName::Search).small())
+                        .cleanable(true),
+                ),
             )
             .into_any_element()
     }

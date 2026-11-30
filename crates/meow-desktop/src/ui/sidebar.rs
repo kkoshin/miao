@@ -10,10 +10,6 @@ use meow_core::{Expiry, Quota, format_bytes};
 use crate::app::MeowApp;
 use chrono::{Local, NaiveDate};
 
-use crate::app::POLL_INTERVAL_SECS;
-use crate::format::mode_label;
-use crate::ui::common::status_dot;
-
 impl MeowApp {
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -37,13 +33,19 @@ impl MeowApp {
                     .pb_3()
                     .child(self.render_group_navigation(cx)),
             )
-            .child(self.render_sidebar_footer(cx))
     }
 
     fn render_quota_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let waiting = self.model.snapshot.is_none();
-        let quota = self.model.quota();
+        // Providers either embed quota info nodes in the config or send a
+        // `subscription-userinfo` header; prefer the snapshot when both exist.
+        let quota = self
+            .model
+            .quota()
+            .cloned()
+            .or_else(|| self.service_quota.as_ref().map(|quota| quota.to_quota()));
+        let quota = quota.as_ref();
         let remaining = quota
             .and_then(|quota| quota.remaining.as_ref())
             .map(|amount| amount.to_string());
@@ -157,7 +159,7 @@ impl MeowApp {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground.opacity(0.7))
-                        .child("订阅未提供额度节点"),
+                        .child("订阅未提供流量信息"),
                 )
             })
             .child(
@@ -268,55 +270,6 @@ impl MeowApp {
         }
 
         nav.into_any_element()
-    }
-
-    fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let status_color = self.status_color(cx);
-
-        v_flex()
-            .p_3()
-            .gap_2()
-            .border_t_1()
-            .border_color(theme.sidebar_border)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(status_dot(status_color, 7.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(self.connection_label()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground.opacity(0.7))
-                            .child(mode_label(self.model.mode())),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_color(theme.muted_foreground.opacity(0.65))
-                    .truncate()
-                    .child(self.client.base_url().to_string()),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground.opacity(0.55))
-                    .child(match self.model.version() {
-                        Some(version) => {
-                            format!("{} · meow {version}", self.mode_label())
-                        }
-                        None => format!("{} · 每 {POLL_INTERVAL_SECS} 秒刷新", self.mode_label()),
-                    }),
-            )
     }
 }
 

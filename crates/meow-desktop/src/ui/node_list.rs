@@ -73,41 +73,54 @@ impl ListDelegate for NodeListDelegate {
         let accent = theme.primary;
         let unavailable = row.alive == Some(false);
 
-        let leading: AnyElement = if unavailable {
-            Icon::new(IconName::TriangleAlert)
-                .size_4()
-                .flex_shrink_0()
-                .text_color(theme.danger)
-                .into_any_element()
-        } else {
-            match region_code(&row.name) {
-                Some(code) => div()
-                    .w(px(30.))
-                    .h(px(18.))
+        // Every row reserves the same leading slot so names line up whether
+        // the marker is a region badge, a group icon or a warning icon.
+        let leading: AnyElement = {
+            let marker: AnyElement = if unavailable {
+                Icon::new(IconName::TriangleAlert)
+                    .size_4()
                     .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .bg(muted.opacity(0.12))
-                    .text_xs()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_color(muted)
-                    .child(code)
-                    .into_any_element(),
-                None => {
-                    let icon = if row.is_group() {
-                        IconName::Globe
-                    } else {
-                        IconName::Network
-                    };
-                    Icon::new(icon)
-                        .size_4()
+                    .text_color(theme.danger)
+                    .into_any_element()
+            } else {
+                match region_code(&row.name) {
+                    Some(code) => div()
+                        .w(px(30.))
+                        .h(px(18.))
                         .flex_shrink_0()
-                        .text_color(if row.is_group() { accent } else { muted })
-                        .into_any_element()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .bg(muted.opacity(0.12))
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(muted)
+                        .child(code)
+                        .into_any_element(),
+                    None => {
+                        let icon = if row.is_group() {
+                            IconName::Globe
+                        } else {
+                            IconName::Network
+                        };
+                        Icon::new(icon)
+                            .size_4()
+                            .flex_shrink_0()
+                            .text_color(if row.is_group() { accent } else { muted })
+                            .into_any_element()
+                    }
                 }
-            }
+            };
+
+            div()
+                .w(px(30.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(marker)
+                .into_any_element()
         };
 
         let subtitle = if unavailable {

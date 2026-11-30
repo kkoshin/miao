@@ -6,20 +6,19 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::Focusable as _;
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, IndexPath, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
+    ActiveTheme as _, IndexPath, WindowExt as _, h_flex,
     input::{InputEvent, InputState},
     list::{ListEvent, ListState},
     notification::Notification,
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use meow_core::{MeowClient, Model, Snapshot};
 use meow_service::{
     AppSettings, ConfigOptions, ConnectionMode, DEFAULT_API_PORT, InstallRequest,
-    InstalledManifest, ServiceController, ServiceState, SubscriptionStatus, core_version,
-    run_as_admin, write_install_request, write_options_file,
+    InstalledManifest, ServiceController, ServiceState, SubscriptionQuota, SubscriptionStatus,
+    core_version, run_as_admin, write_install_request, write_options_file,
 };
 
 use crate::ui::node_list::{NodeListDelegate, split_pending};
@@ -48,10 +47,12 @@ pub struct MeowApp {
     pub(crate) mode: ConnectionMode,
     pub(crate) external_url: String,
     pub(crate) external_secret: Option<String>,
-    pub(crate) show_setup: bool,
+    pub(crate) settings_window: Option<AnyWindowHandle>,
     pub(crate) subscription_input: Entity<InputState>,
-    pub(crate) direct_rule_input: Entity<InputState>,
     pub(crate) last_update: Option<SubscriptionStatus>,
+    /// Usage from the subscription's `subscription-userinfo` header, for
+    /// providers that do not embed quota info nodes in their config.
+    pub(crate) service_quota: Option<SubscriptionQuota>,
     pub(crate) bundled_core_version: Option<String>,
     pub(crate) setup_busy: bool,
     pub(crate) setup_error: Option<String>,
@@ -111,9 +112,6 @@ impl MeowApp {
         let subscription_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://… 订阅地址"));
 
-        let direct_rule_input = cx
-            .new(|cx| InputState::new(window, cx).placeholder("DOMAIN-SUFFIX,example.test,DIRECT"));
-
         let bundled_core_version = bootstrap
             .service
             .bundle
@@ -153,10 +151,10 @@ impl MeowApp {
             mode: bootstrap.mode,
             external_url: bootstrap.external_url,
             external_secret: bootstrap.external_secret,
-            show_setup: false,
+            settings_window: None,
             subscription_input,
-            direct_rule_input,
             last_update: None,
+            service_quota: None,
             bundled_core_version,
             setup_busy: false,
             setup_error: None,
@@ -249,7 +247,7 @@ impl MeowApp {
                 let external_url = external_url.clone();
                 let external_secret = external_secret.clone();
                 let paths = service.paths.clone();
-                let (state, last_update) = cx
+                let (state, last_update, quota) = cx
                     .background_spawn(async move {
                         let external = if check_external {
                             Some((external_url, external_secret))
@@ -262,7 +260,8 @@ impl MeowApp {
                                 .map(|(url, secret)| (url.as_str(), secret.as_deref())),
                         );
                         let last_update = SubscriptionStatus::read(&paths.last_update_path());
-                        (state, last_update)
+                        let quota = SubscriptionQuota::read(&paths.quota_path());
+                        (state, last_update, quota)
                     })
                     .await;
 
@@ -270,6 +269,7 @@ impl MeowApp {
                     .update(cx, |this, cx| {
                         this.service_state = state;
                         this.last_update = last_update;
+                        this.service_quota = quota;
                         cx.notify();
                     })
                     .is_ok();
@@ -300,20 +300,21 @@ impl MeowApp {
         cx.notify();
     }
 
-    pub(crate) fn toggle_setup(&mut self, cx: &mut Context<Self>) {
-        self.show_setup = !self.show_setup;
-        if self.show_setup {
-            self.setup_error = None;
-        }
-        cx.notify();
+    pub(crate) fn install_managed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let subscription = self.subscription_input.read(cx).value().trim().to_string();
+        self.install_managed_with(subscription, window, cx);
     }
 
-    pub(crate) fn install_managed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn install_managed_with(
+        &mut self,
+        subscription: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.setup_busy {
             return;
         }
 
-        let subscription = self.subscription_input.read(cx).value().trim().to_string();
         if subscription.is_empty() {
             window.push_notification(
                 Notification::error("请先填写订阅地址").title("无法开启代理"),
@@ -333,6 +334,9 @@ impl MeowApp {
         let request = InstallRequest {
             subscription_url: Some(subscription),
             direct_rules: self.settings.custom_direct_rules.clone(),
+            // Third-party subscriptions often name their selector group
+            // differently; keep their own groups instead of failing.
+            allow_missing_groups: true,
             ..InstallRequest::default()
         };
         let request_path = match write_install_request(&request) {
@@ -366,7 +370,6 @@ impl MeowApp {
                 this.setup_busy = false;
                 match result {
                     Ok(_) => {
-                        this.show_setup = false;
                         this.setup_error = None;
                         match MeowClient::new(this.service.managed_api_url()) {
                             Ok(client) => {
@@ -399,13 +402,13 @@ impl MeowApp {
         }));
     }
 
-    pub(crate) fn uninstall_managed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn stop_managed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.setup_busy {
             return;
         }
         let Some(bundle) = self.service.bundle.clone() else {
             window.push_notification(
-                Notification::error("找不到内置内核资源").title("无法卸载"),
+                Notification::error("找不到内置内核资源").title("无法停止"),
                 cx,
             );
             return;
@@ -416,7 +419,7 @@ impl MeowApp {
         cx.notify();
 
         self.install_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let args = vec!["uninstall".to_string()];
+            let args = vec!["stop".to_string()];
             let result = cx
                 .background_spawn(async move { run_as_admin(&meowctl, &args) })
                 .await;
@@ -425,14 +428,23 @@ impl MeowApp {
                 this.setup_busy = false;
                 match result {
                     Ok(_) => {
+                        this.setup_error = None;
+                        this.service_state = ServiceState::ManagedStopped {
+                            manifest: this.service.manifest(),
+                        };
                         let url = this.service.managed_api_url();
-                        if let Ok(client) = MeowClient::new(url) {
-                            this.switch_client(Arc::new(client), ConnectionMode::Managed, cx);
+                        match MeowClient::new(url) {
+                            Ok(client) => {
+                                this.switch_client(Arc::new(client), ConnectionMode::Managed, cx);
+                            }
+                            Err(error) => {
+                                this.model = Model::default();
+                                this.sync_list(cx);
+                                this.setup_error = Some(error.to_string());
+                            }
                         }
-                        this.service_state = ServiceState::NotInstalled;
-                        this.show_setup = true;
                         window.push_notification(
-                            Notification::success("代理已关闭").title("已关闭"),
+                            Notification::success("代理已停止").title("已停止"),
                             cx,
                         );
                     }
@@ -440,7 +452,7 @@ impl MeowApp {
                         let message = short_error(&error.to_string());
                         this.setup_error = Some(message.clone());
                         window
-                            .push_notification(Notification::error(message).title("关闭失败"), cx);
+                            .push_notification(Notification::error(message).title("停止失败"), cx);
                     }
                 }
                 cx.notify();
@@ -514,8 +526,26 @@ impl MeowApp {
         self.mode == ConnectionMode::Managed && !self.service.managed_installed()
     }
 
-    pub(crate) fn add_direct_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rule = self.direct_rule_input.read(cx).value().trim().to_string();
+    /// Whether the first-run setup card is the main view. There is no proxy
+    /// data to navigate yet, so the sidebar is hidden in this state.
+    pub(crate) fn showing_onboarding(&self) -> bool {
+        self.requires_setup() || self.model.snapshot.is_none()
+    }
+
+    /// The stop action is only offered while the managed proxy is running.
+    pub(crate) fn can_stop_proxy(&self) -> bool {
+        self.mode == ConnectionMode::Managed
+            && matches!(self.service_state, ServiceState::ManagedRunning { .. })
+    }
+
+    /// The sidebar is part of the proxy browsing view: without a snapshot it
+    /// would only show placeholders, so it stays hidden until data arrives.
+    pub(crate) fn sidebar_visible(&self) -> bool {
+        !self.requires_setup() && self.model.snapshot.is_some()
+    }
+
+    pub(crate) fn push_direct_rule(&mut self, rule: String, cx: &mut Context<Self>) {
+        let rule = rule.trim().to_string();
         if rule.is_empty() {
             return;
         }
@@ -528,9 +558,6 @@ impl MeowApp {
             self.settings.custom_direct_rules.push(rule);
             let _ = self.settings.save();
         }
-        self.direct_rule_input.update(cx, |state, cx| {
-            state.set_value("", window, cx);
-        });
         cx.notify();
     }
 
@@ -570,6 +597,7 @@ impl MeowApp {
                 .map(|manifest| manifest.api_port)
                 .unwrap_or(DEFAULT_API_PORT),
             direct_rules: self.settings.custom_direct_rules.clone(),
+            allow_missing_groups: true,
             ..ConfigOptions::default()
         };
         let options_path = match write_options_file(&options) {
@@ -1058,7 +1086,7 @@ impl MeowApp {
     }
 }
 
-fn short_error(message: &str) -> String {
+pub(crate) fn short_error(message: &str) -> String {
     let mut chars = message.chars();
     let truncated: String = chars.by_ref().take(180).collect();
     if chars.next().is_some() {
@@ -1070,6 +1098,8 @@ fn short_error(message: &str) -> String {
 
 impl Render for MeowApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_sidebar = self.sidebar_visible();
+
         v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -1079,7 +1109,7 @@ impl Render for MeowApp {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_sidebar(cx))
+                    .when(show_sidebar, |this| this.child(self.render_sidebar(cx)))
                     .child(
                         v_flex()
                             .flex_1()
@@ -1117,18 +1147,5 @@ impl MeowApp {
         } else {
             "未连接"
         }
-    }
-
-    pub(crate) fn refresh_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("refresh")
-            .ghost()
-            .small()
-            .icon(IconName::RefreshCw)
-            .loading(self.fetching)
-            .tooltip("刷新 meow API")
-            .accessibility_label("刷新 meow API")
-            .on_click(cx.listener(|this, _, _window, cx| {
-                this.refresh(cx);
-            }))
     }
 }
