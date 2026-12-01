@@ -8,7 +8,7 @@
 
 它是对 [meow-rs](https://github.com/meow-rs/meow-rs) 的图形界面封装，可以理解为 macOS 上的 Clash Verge 同类产品。
 
-![喵～：三步开始、主界面、内置 MCP](docs/images/guide-overview.png)
+<p><a href="docs/images/guide-01-start.png"><img src="docs/images/guide-01-start.png" width="32%" alt="三步开始：粘贴订阅，一键开启" /></a> <a href="docs/images/guide-02-main.png"><img src="docs/images/guide-02-main.png" width="32%" alt="主界面：连接开关、节点列表与延迟" /></a> <a href="docs/images/guide-03-mcp.png"><img src="docs/images/guide-03-mcp.png" width="32%" alt="内置 MCP：逐项授权，AI 可切换节点、添加直连规则" /></a></p>
 
 ## 安装
 
